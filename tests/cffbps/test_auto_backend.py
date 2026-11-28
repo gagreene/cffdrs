@@ -144,6 +144,10 @@ def test_wotton_all_54_outputs_choose_rust():
 
 
 def test_missing_extension_falls_back_silently(monkeypatch):
+    # Simulate a fresh process before the package first resolves its CPU engine.
+    from cffdrs import _backend
+
+    monkeypatch.setattr(_backend, '_engine', None)
     monkeypatch.setitem(sys.modules, 'cffdrs._rust', None)
     with warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter('always')

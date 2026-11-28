@@ -3,12 +3,11 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .auto import AutoFBP as FBP
-    from .auto import available_backends
+    from .auto import available_backends, fbpMultiprocessArray
     from .python import (
         convert_grid_codes,
         fbpFTCode_AlphaToNum_LUT,
         fbpFTCode_NumToAlpha_LUT,
-        fbpMultiprocessArray,
         getSeasonGrassCuring,
         valid_outputs,
     )
@@ -33,6 +32,10 @@ def __getattr__(name: str) -> Any:
         from .auto import AutoFBP, available_backends
 
         return AutoFBP if name == 'FBP' else available_backends
+    if name == 'fbpMultiprocessArray':
+        from .auto import fbpMultiprocessArray
+
+        return fbpMultiprocessArray
     if name in __all__:
         from . import python
 

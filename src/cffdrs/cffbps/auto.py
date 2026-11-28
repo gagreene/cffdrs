@@ -6,9 +6,13 @@ Python. Rust float results agree with Python to rtol 1e-9, and integer results
 agree exactly, including the documented conditional missing-value exports.
 """
 import importlib
+from functools import wraps
 from typing import Any
 
+from cffdrs._backend import configured_engine, get_engine
+
 from .python import FBP as PythonFBP
+from .python import fbpMultiprocessArray as _python_multiprocess
 
 _TABLES = {
     'rosParams', 'open_fuel_types', 'non_crowning_fuels', 'fbpCBH_CFL_HT_LUT',
@@ -32,6 +36,17 @@ def available_backends() -> list[str]:
             continue
         backends.append(name)
     return backends
+
+
+@wraps(_python_multiprocess)
+def fbpMultiprocessArray(*args, **kwargs):
+    selection = configured_engine()
+    if selection is not None and selection.name == 'rust':
+        raise NotImplementedError(
+            "Use Rust FBP.initialize(threads=...) for grids or "
+            "cffdrs.cffbps.python.fbpMultiprocessArray for Python workers"
+        )
+    return _python_multiprocess(*args, **kwargs)
 
 
 class AutoFBP:
@@ -115,14 +130,19 @@ class AutoFBP:
         candidate = self._backend
         if chosen is None:
             chosen = 'python'
-            if backend == 'rust' and self._python_pinned:
+            selection = None
+            if backend == 'auto':
+                selection = configured_engine() if self._python_pinned else get_engine()
+            if self._python_pinned and (backend == 'rust' or selection is not None and selection.name == 'rust'):
                 raise ValueError("Calibration tables pin this instance to backend='python'")
-            if backend != 'python' and not self._python_pinned:
+            if selection is not None and selection.name == 'rust':
+                candidate = selection.fbp()
+                chosen = 'rust'
+            elif backend == 'rust':
                 try:
                     importlib.import_module('cffdrs._rust')
                 except ImportError as error:
-                    if backend == 'rust':
-                        raise ImportError(_RUST_INSTALL) from error
+                    raise ImportError(_RUST_INSTALL) from error
                 else:
                     # Import errors from the facade and errors during calculation
                     # propagate; only an unavailable extension permits fallback.

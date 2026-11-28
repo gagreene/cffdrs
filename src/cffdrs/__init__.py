@@ -5,12 +5,14 @@ Subpackages / modules:
 - ``cffdrs.cffbps.python``   Explicit Python reference backend
 - ``cffdrs.cffbps.common``   Shared FBP constants and input helpers
 - ``cffdrs.cffbps.cupy``     Experimental CuPy backend
-- ``cffdrs.cffwis``          Fire Weather Index System (FWI)
+- ``cffdrs.cffwis``          Fire Weather Index System (FWI) with NumPy and Rust backends
 - ``cffdrs.diurnal_ffmc_lawson``  Diurnal FFMC (Lawson) interpolation
 
-Import the pieces you need, e.g. ``from cffdrs.cffbps import FBP``.
+Select the package CPU engine with ``cffdrs.set_backend('auto' | 'python' | 'rust')``.
 """
 from importlib.metadata import PackageNotFoundError, version
+
+from ._backend import set_backend as set_backend
 
 try:
     __version__ = version("cffdrs-fire")
