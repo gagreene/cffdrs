@@ -10,7 +10,7 @@
 //! # Memory
 //!
 //! The grid owns a copy of every input (normalised as
-//! [`fbp::run`](crate::fbp::run) normalises them; a constant stays one value)
+//! [`fbp::run`](crate::cffbps::fbp::run) normalises them; a constant stays one value)
 //! and never frees it. A computed field is stored only while a planned stage
 //! that has not run yet reads it, or when it is in `out_request` or the
 //! `keep` list of [`FbpGrid::plan`]; otherwise it is dropped right after its
@@ -79,18 +79,18 @@
 //! assert_eq!(grid.get(Field::Sfc), Err(StageError::FreedRead(Field::Sfc)));
 //! ```
 
-use crate::fbp::{is_valid_wx_date, FbpInput};
-use crate::field::Field;
-use crate::foliar_moisture::calc_fme;
-use crate::fuel::FuelType;
-use crate::grid::{
+use super::fbp::{is_valid_wx_date, FbpInput};
+use super::field::Field;
+use super::foliar_moisture::calc_fme;
+use super::fuel::FuelType;
+use super::grid::{
     fill_chunks, python_non_modeled, resolve_dj, run_grid_fields, without_constant_request,
     GridError, GridInput, NonModeled, OwnedPerCell, PerCell,
 };
-use crate::liveness::Liveness;
-use crate::normalize::normalize_input;
-use crate::stage::Stage;
-use crate::state::{CellState, StageParams};
+use super::liveness::Liveness;
+use super::normalize::normalize_input;
+use super::stage::Stage;
+use super::state::{CellState, StageParams};
 use std::fmt;
 
 /// Why a stage, `get` or `set` call on an [`FbpGrid`] was refused.
@@ -691,7 +691,7 @@ impl FbpGrid {
     /// A grid over the cells of `input`, storing `out_request` (any fields,
     /// each kept for reading after the run).
     ///
-    /// Every input is copied and normalised as [`fbp::run`](crate::fbp::run)
+    /// Every input is copied and normalised as [`fbp::run`](crate::cffbps::fbp::run)
     /// does (negative `slope`, `ws`, `ffmc`, `bui`, `pc`, `pdf`, `gfl` clamp to
     /// 0, a negative aspect becomes 270, a zero `gcf` becomes 0.1, `long` is
     /// stored as its magnitude); the normalisation is idempotent. The `d0` /
@@ -882,7 +882,7 @@ impl FbpGrid {
     /// `long`, `elevation`, the `d0` / `dj` / `fmc` overrides and `wx_date`) changed
     /// and its outputs are still stored and were not set since.
     ///
-    /// `threads` works as in [`run_grid_with_threads`](crate::grid::run_grid_with_threads)
+    /// `threads` works as in [`run_grid_with_threads`](crate::cffbps::grid::run_grid_with_threads)
     /// (1 = calling thread, 0 = every core, grids under 4,096 cells serial);
     /// the result does not depend on it.
     ///

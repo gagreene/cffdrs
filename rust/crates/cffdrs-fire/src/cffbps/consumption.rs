@@ -1,8 +1,8 @@
 //! Fuel consumption: surface (`calc_sfc` and the fine/woody split), crown (`calc_cfc`) and total
 //! (`calc_tfc`), and the rule that no fuel is consumed when the fire does not spread.
 
-use crate::fuel::FuelType;
-use crate::normalize::Normalized;
+use super::fuel::FuelType;
+use super::normalize::Normalized;
 
 /// Surface fuel consumption with its fine/woody components. `ffc`/`wfc` stay
 /// NaN where the Python package masks them (fuels without a fine/woody split):

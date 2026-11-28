@@ -2,12 +2,12 @@
 //! each one reads and writes.
 //!
 //! [`Stage::ALL`] is the canonical order (the `runFBP` order); running every
-//! stage in that order on a [`CellState`](crate::state::CellState) is
-//! [`fbp::run`](crate::fbp::run). [`Stage::reads`] and [`Stage::writes`] are the
+//! stage in that order on a [`CellState`](crate::cffbps::state::CellState) is
+//! [`fbp::run`](crate::cffbps::fbp::run). [`Stage::reads`] and [`Stage::writes`] are the
 //! data dependencies: a stage depends on no field outside `reads()` and changes
 //! no field outside `writes()` (the stage-state tests check both).
 
-use crate::field::Field;
+use super::field::Field;
 
 /// One step of the FBP pipeline, named after the Python `FBP` method it
 /// mirrors ([`Stage::name`]).

@@ -11,8 +11,8 @@
 //! the `cfb < 0.1` regime rule, the zero result for a negative crown radicand,
 //! the C-1..C-7 fuel scope, and the percentile cap.
 
-use crate::fuel::FuelType;
-use crate::quantile::t_quantile_large_df;
+use super::fuel::FuelType;
+use super::quantile::t_quantile_large_df;
 
 const SURFACE_SIGMA: f64 = 0.923;
 
@@ -71,7 +71,7 @@ pub fn percentile_ros(
 
 /// Student-t quantile for a percentile in 0-100, capped to
 /// `[MIN_PERCENTILE, MAX_PERCENTILE]`. NaN stays NaN. 50 gives exactly 0.0.
-/// [`crate::fbp::run`] skips the adjustment entirely at percentile 50.
+/// [`crate::cffbps::fbp::run`] skips the adjustment entirely at percentile 50.
 #[must_use]
 pub fn percentile_tinv(percentile_growth: f64) -> f64 {
     let capped = if percentile_growth.is_nan() {

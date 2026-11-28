@@ -2,12 +2,12 @@
 //! weather step, producing any of the per-cell fields ([`run_grid_fields`]) or
 //! the behaviour grids a fire-growth engine consumes ([`run_grid`]).
 
-use crate::fbp::{run, FbpInput, FbpResult};
-use crate::field::Field;
-use crate::foliar_moisture::{is_leap_year, is_valid_wx_date};
-use crate::fuel::FuelType;
-use crate::stage::Stage;
-use crate::state::CellState;
+use super::fbp::{run, FbpInput, FbpResult};
+use super::field::Field;
+use super::foliar_moisture::{is_leap_year, is_valid_wx_date};
+use super::fuel::FuelType;
+use super::stage::Stage;
+use super::state::CellState;
 use std::fmt;
 use std::sync::Mutex;
 
@@ -229,7 +229,7 @@ pub enum GridError {
     /// A supplied `dj` override contains an unmasked infinity, which has no
     /// day of year (it is rejected, not clipped).
     InfiniteDj,
-    /// [`crate::fbp_grid::FbpGrid::set_override`] was given a field other
+    /// [`crate::cffbps::fbp_grid::FbpGrid::set_override`] was given a field other
     /// than [`Field::D0Override`], [`Field::DjOverride`] or [`Field::FmcOverride`].
     NotAnOverride(Field),
 }
@@ -860,11 +860,11 @@ pub fn run_grid(input: &GridInput<'_>) -> Result<BehaviourGrids, GridError> {
 
 /// The grid pass: computes the requested `fields` for every cell.
 ///
-/// Each cell is the scalar [`crate::fbp::run`] of its inputs, with the
+/// Each cell is the scalar [`crate::cffbps::fbp::run`] of its inputs, with the
 /// explicit `d0` / `dj` overrides of [`GridInput`] (a NaN override masks that
 /// cell's foliar moisture). Fields that are not outputs (the input-only and
 /// internal fields of [`Field`]) may be requested too; the cell is then
-/// computed stage by stage ([`crate::state::CellState`]), which gives the same
+/// computed stage by stage ([`crate::cffbps::state::CellState`]), which gives the same
 /// outputs bit for bit. A field listed twice is returned once, at its first
 /// position. `non_modeled` chooses what a cell whose fuel is not modeled gives.
 ///
@@ -958,7 +958,7 @@ pub fn run_grid_fields(
 /// than 4,096 cells always run on the calling thread, because thread start-up
 /// costs more than it saves.
 ///
-/// Every cell is computed by the same [`crate::fbp::run`] into its own output
+/// Every cell is computed by the same [`crate::cffbps::fbp::run`] into its own output
 /// slot, so the result is identical for every `threads` value; threading only
 /// changes how long the call takes and how many cores it occupies. The library
 /// never starts threads unless asked: a caller that runs many grids at once

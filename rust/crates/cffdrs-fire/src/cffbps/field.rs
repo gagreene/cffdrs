@@ -1,7 +1,7 @@
 //! The per-cell quantities the pipeline stages read and write.
 //!
-//! [`Field`] names every value a [`Stage`](crate::stage::Stage) reads or writes:
-//! the 54 outputs of [`FbpResult::named_values`](crate::fbp::FbpResult::named_values)
+//! [`Field`] names every value a [`Stage`](crate::cffbps::stage::Stage) reads or writes:
+//! the 54 outputs of [`FbpResult::named_values`](crate::cffbps::fbp::FbpResult::named_values)
 //! (in that order), then 13 input-only fields, then 9 internal fields that are
 //! not outputs. [`Field::name`] is the Python package's attribute name.
 
@@ -17,7 +17,7 @@
 ///
 /// The enum is `#[non_exhaustive]`: match it with a wildcard arm.
 ///
-/// [`FbpResult::named_values`]: crate::fbp::FbpResult::named_values
+/// [`FbpResult::named_values`]: crate::cffbps::fbp::FbpResult::named_values
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Field {
@@ -282,7 +282,7 @@ impl Field {
     }
 
     /// True for the 54 outputs of
-    /// [`FbpResult::named_values`](crate::fbp::FbpResult::named_values).
+    /// [`FbpResult::named_values`](crate::cffbps::fbp::FbpResult::named_values).
     #[must_use]
     pub const fn is_output(self) -> bool {
         self.index() < Field::OUTPUTS
@@ -409,8 +409,8 @@ impl Field {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fbp::FbpResult;
     use super::Field;
-    use crate::fbp::FbpResult;
     use std::collections::HashSet;
 
     /// The 76 field names of the stage and field reference, in its order: the

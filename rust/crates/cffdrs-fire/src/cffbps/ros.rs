@@ -1,7 +1,7 @@
 //! Head/backing/surface rate of spread (`calc_ros`) and the crown and head ROS
 //! of the deterministic C-6 blend.
 
-use crate::fuel::FuelType;
+use super::fuel::FuelType;
 
 /// Head, backing and surface rates of spread. `sros` is only populated for C-6.
 pub(crate) struct Ros {
@@ -67,9 +67,9 @@ pub(crate) fn calc_ros(
 
 #[cfg(test)]
 mod tests {
+    use super::super::consumption::calc_cfc;
+    use super::super::crown::cfb_from_ros;
     use super::*;
-    use crate::consumption::calc_cfc;
-    use crate::crown::cfb_from_ros;
 
     // ---- helpers ----
     /// The four C-6 stage functions composed in pipeline order.
