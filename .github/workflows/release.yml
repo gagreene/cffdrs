@@ -106,7 +106,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: tools/smoke_test_wheel.py
+          sparse-checkout: |
+            tools/smoke_test_wheel.py
+            rust/crates/cffdrs-fire/Cargo.toml
           sparse-checkout-cone-mode: false
       - uses: actions/setup-python@v5
         with:
@@ -127,7 +129,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           cp "$GITHUB_WORKSPACE/tools/smoke_test_wheel.py" .
-          "$VENV_PY" -I smoke_test_wheel.py
+          "$VENV_PY" -I smoke_test_wheel.py --wheel "$RUNNER_TEMP"/dist/*.whl \
+            --core-manifest "$GITHUB_WORKSPACE/rust/crates/cffdrs-fire/Cargo.toml"
 
   check-distributions:
     needs: [build-sdist, build-wheels, test-wheels]

@@ -112,7 +112,7 @@ Always run Python through `uv run --no-sync` so the project environment is the
 one that runs (a bare `python` or `pytest` may belong to another environment).
 The suite includes the Python/Rust parity tests, so the compiled extension must
 be current: after any change under `rust/`, rebuild it with
-`uv sync --reinstall-package cffdrs --extra test --extra dev` (a plain `uv sync`
+`uv sync --reinstall-package cffdrs-fire --extra test --extra dev` (a plain `uv sync`
 does not notice changes to Rust sources). If an older build left a stale
 `src/cffdrs/_rust.cp3*` extension file in the source tree, delete it: it can
 shadow the current abi3 extension.
