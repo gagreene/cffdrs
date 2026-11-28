@@ -42,49 +42,70 @@ fn calculate<'py, const N: usize>(
 }
 
 #[pyfunction]
-fn daily_bui<'py>(py: Python<'py>, columns: Columns<'py>, count: usize) -> Output<'py> {
+#[pyo3(signature = (columns, count, prepared=false))]
+fn daily_bui<'py>(
+    py: Python<'py>,
+    columns: Columns<'py>,
+    count: usize,
+    prepared: bool,
+) -> Output<'py> {
+    if prepared {
+        return calculate(
+            py,
+            columns,
+            count,
+            |[dmc, threshold, factor, numerator, penalty]| {
+                fwi::daily_bui_with_factors(dmc, threshold, factor, numerator, penalty)
+            },
+        );
+    }
     calculate(py, columns, count, move |[dmc, dc]| fwi::daily_bui(dmc, dc))
 }
 
 #[pyfunction]
+#[pyo3(signature = (columns, count, month, adjust, precision=None))]
 fn daily_dc<'py>(
     py: Python<'py>,
     columns: Columns<'py>,
     count: usize,
     month: u8,
     adjust: bool,
+    precision: Option<(bool, u8, u8)>,
 ) -> Output<'py> {
     let month = valid_month(month)?;
+    if let Some(precision) = precision {
+        return dc_grid(py, columns, count, month, adjust, precision);
+    }
     calculate(py, columns, count, move |[prior, temp, precip, lat]| {
         fwi::daily_dc(prior, temp, precip, day_length(month, lat, adjust))
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (columns, count, month, adjust, prepared=false))]
+#[pyo3(signature = (columns, count, month, adjust, precision=None))]
 fn daily_dmc<'py>(
     py: Python<'py>,
     columns: Columns<'py>,
     count: usize,
     month: u8,
     adjust: bool,
-    prepared: bool,
+    precision: Option<(bool, u8)>,
 ) -> Output<'py> {
     let month = valid_month(month)?;
-    if prepared {
+    if let Some((single_log, drying_bytes)) = precision {
         return calculate(
             py,
             columns,
             count,
-            move |[prior, temp, rh, precip, lat, moisture, wetting]| {
-                fwi::daily_dmc_with_rain_terms(
+            move |[prior, precip, lat, drying, moisture]| {
+                fwi::dmc_from_moisture(
                     prior,
-                    temp,
-                    rh,
                     precip,
                     day_length(month, lat, adjust),
+                    drying,
                     moisture,
-                    wetting,
+                    single_log,
+                    drying_bytes,
                 )
             },
         );
@@ -144,24 +165,35 @@ fn daily_ffmc<'py>(
 }
 
 #[pyfunction]
-fn daily_fwi<'py>(py: Python<'py>, columns: Columns<'py>, count: usize) -> Output<'py> {
+#[pyo3(signature = (columns, count, prepared=false))]
+fn daily_fwi<'py>(
+    py: Python<'py>,
+    columns: Columns<'py>,
+    count: usize,
+    prepared: bool,
+) -> Output<'py> {
+    if prepared {
+        return calculate(py, columns, count, move |[intensity]| {
+            fwi::daily_fwi_from_intensity(intensity)
+        });
+    }
     calculate(py, columns, count, move |[isi, bui]| {
         fwi::daily_fwi(isi, bui)
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (columns, count, modified, prepared=false))]
+#[pyo3(signature = (columns, count, modified, precision=None))]
 fn daily_isi<'py>(
     py: Python<'py>,
     columns: Columns<'py>,
     count: usize,
     modified: bool,
-    prepared: bool,
+    precision: Option<(u8, u8)>,
 ) -> Output<'py> {
-    if prepared {
+    if let Some((moisture_bytes, wind_bytes)) = precision {
         return calculate(py, columns, count, move |[moisture, wind_factor]| {
-            fwi::daily_isi_with_factors(moisture, wind_factor)
+            fwi::daily_isi_with_grid_precision(moisture, wind_factor, moisture_bytes, wind_bytes)
         });
     }
     let mode = if modified {
@@ -186,6 +218,34 @@ fn day_length(month: Month, latitude_deg: f64, adjust: bool) -> DayLength {
     }
 }
 
+fn dc_grid<'py>(
+    py: Python<'py>,
+    columns: Columns<'py>,
+    count: usize,
+    month: Month,
+    adjust: bool,
+    precision: (bool, u8, u8),
+) -> Output<'py> {
+    calculate(
+        py,
+        columns,
+        count,
+        move |[prior, rain, log_ratio, temperature_term, lat]| {
+            if rain.is_nan() {
+                return f64::NAN;
+            }
+            fwi::dc_from_log_ratio(
+                prior,
+                rain != 0.,
+                log_ratio,
+                temperature_term,
+                day_length(month, lat, adjust),
+                precision,
+            )
+        },
+    )
+}
+
 #[pyfunction]
 fn diurnal_ffmc_lawson<'py>(
     py: Python<'py>,
@@ -202,14 +262,14 @@ fn diurnal_ffmc_lawson<'py>(
 }
 
 fn ffmc_terms(
-    initial_moisture: f64,
+    rain_adjusted_moisture: f64,
     drying_equilibrium: f64,
     wetting_equilibrium: f64,
     drying_rate: f64,
     wetting_rate: f64,
 ) -> FfmcTerms {
     FfmcTerms {
-        initial_moisture,
+        rain_adjusted_moisture,
         drying_equilibrium,
         wetting_equilibrium,
         drying_rate,
@@ -267,14 +327,19 @@ fn hourly_ffmc<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (columns, count, month, adjust, precision=None))]
 fn startup_dc<'py>(
     py: Python<'py>,
     columns: Columns<'py>,
     count: usize,
     month: u8,
     adjust: bool,
+    precision: Option<(bool, u8, u8)>,
 ) -> Output<'py> {
     let month = valid_month(month)?;
+    if let Some(precision) = precision {
+        return dc_grid(py, columns, count, month, adjust, precision);
+    }
     calculate(
         py,
         columns,

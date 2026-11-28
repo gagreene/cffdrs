@@ -62,14 +62,16 @@ def _targeted_cases():
     # Masked intermediate arithmetic can overflow before clipping or branch selection.
     regressions = {
         'dailyBUI': [[40., 1e308], [1e308, 100.]],
-        'dailyDC': [[dc, 20., rain, 7, 49., False] for dc, rain in [(-1e25, 3.), (100., 1e308)]],
+        'dailyDC': [[dc, 20., rain, 7, 49., False] for dc, rain in [(-1e25, 3.), (100., 1e308), (math.inf, 3.)]],
         'dailyDMC': [[dmc, 20., 50., 3., 7, 49., False]
                      for dmc in [-5 / 3, -1e5, -math.inf, math.inf]],
-        'dailyFFMC': [[85., 20., 50., 10., rain] for rain in [1e-320, 1.54e-307, 1.55e-307]] + [[85., 200., 50., 10., 0.],
+        'dailyFFMC': [[85., 20., 50., 10., rain] for rain in [1e-320, 1.54e-307, 1.55e-307,
+                                                          *_neighbors(6.93 * float.fromhex('0x1p-1022'))]] + [[85., 200., 50., 10., 0.],
                       [85., 20., 50., 1e25, 0.], [85., math.inf, 1e25, 10., 0.]],
         'dailyFWI': [[-5., -math.inf]],
         'dailyISI': [[20., ffmc, False] for ffmc in [-1e308, 1e308]],
-        'hourlyFFMC': [[85., 20., 50., 10., 1e-320, 1., mode] for mode in [False, True]],
+        'hourlyFFMC': [[85., 20., 50., 10., 1e-320, 1., mode] for mode in [False, True]]
+                      + [[88., 20., 50., math.nan, 0., 1., False]],
         'startupDC': [
             *([dc, 20., 10., 100., 20., 7, 49., False] for dc in [283350., 283359., 284000., 297000.]),
             [100., 1e-308, 1., 0., 20., 7, 49., False],
@@ -119,6 +121,7 @@ def _targeted_cases():
         args = [prev, 16. + i, 80. - i * 4, 12., float(i % 4), 0.5, bool(i % 2)]
         yield 'hourlyFFMC', f'sequence-{i}', args
         prev = float(core.hourlyFFMC(*args))
+    yield 'diurnalFFMC_lawson', 'between-unevenly-spaced-knots', [46.5, 70., 14, 37]
     yield 'diurnalFFMC_lawson', 'missing-rh-main-table', [85., math.nan, 13, 0]
     for hour in range(24):
         for minute in range(60):

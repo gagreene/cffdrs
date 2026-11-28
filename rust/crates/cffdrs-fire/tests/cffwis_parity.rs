@@ -147,6 +147,51 @@ fn ffmc() {
 }
 
 #[test]
+fn hourly_ffmc_at_drying_equilibrium_uses_the_wetting_branch_if_below_wetting_equilibrium() {
+    let weather = FfmcWeather {
+        temperature_c: 20.,
+        relative_humidity_pct: 50.,
+        wind_kmh: 10.,
+        precipitation_mm: 0.,
+    };
+    let terms = FfmcTerms {
+        rain_adjusted_moisture: 14.,
+        drying_equilibrium: 14.,
+        wetting_equilibrium: 16.,
+        drying_rate: 1.,
+        wetting_rate: 1.,
+    };
+    let options = HourlyFfmcOptions {
+        time_step_hours: 1.,
+        mode: HourlyFfmcMode::Precise,
+    };
+    let wet = 16. - (16. - 14.) * 0.1;
+    let expected = 59.5 * (250. - wet) / (250. * 59.5 / 101. + wet);
+    assert!((hourly_ffmc_with_terms(88., weather, options, terms) - expected).abs() < 1e-12);
+}
+
+#[test]
+fn ffmc_with_precomputed_terms_masks_invalid_humidity() {
+    let terms = FfmcTerms {
+        rain_adjusted_moisture: 14.,
+        drying_equilibrium: 15.,
+        wetting_equilibrium: 13.,
+        drying_rate: 0.5,
+        wetting_rate: 0.5,
+    };
+    for humidity in [-1., f64::INFINITY] {
+        let weather = FfmcWeather {
+            temperature_c: 20.,
+            relative_humidity_pct: humidity,
+            wind_kmh: 10.,
+            precipitation_mm: 0.,
+        };
+        assert!(daily_ffmc_with_terms(88., weather, terms).is_nan());
+        assert!(hourly_ffmc_with_terms(88., weather, HourlyFfmcOptions::default(), terms).is_nan());
+    }
+}
+
+#[test]
 fn fixture_ids_and_groups() {
     let fixture: Value = serde_json::from_str(SCALAR).unwrap();
     let mut ids = std::collections::HashSet::new();
@@ -166,6 +211,90 @@ fn fixture_ids_and_groups() {
 }
 
 #[test]
+fn grid_precision_indices() {
+    // NumPy casts the wind and moisture grids independently.
+    for (moisture, wind, expected) in [
+        (2, 2, 33.757_122_912_097_174),
+        (2, 4, 33.752_704_832_443_71),
+        (4, 2, 33.765_290_308_753_634),
+        (4, 4, 33.760_871_160_164_015),
+        (8, 8, 33.760_868_313_575_83),
+    ] {
+        let actual = daily_isi_with_grid_precision(3.234, 2.765, moisture, wind);
+        assert!(
+            (actual - expected).abs() < 1e-10,
+            "widths {moisture}/{wind}: {actual}"
+        );
+    }
+    assert!(daily_isi_with_grid_precision(100., 2., 2, 4).is_nan());
+    assert_eq!(daily_isi_with_grid_precision(3., -1., 2, 2), 0.);
+    assert!(daily_bui_with_factors(0., f64::NAN, 0., 0., 0.).is_nan());
+    // At equality the first branch uses the grid-rounded numerator.
+    assert_eq!(daily_bui_with_factors(20., 20., 40., 800.5, 0.), 20.0125);
+    assert_eq!(daily_fwi_from_intensity(1.), 1.);
+    assert!(daily_fwi_from_intensity(f64::INFINITY).is_nan());
+}
+
+#[test]
+fn grid_precision_moisture_codes() {
+    let july = DayLength::new(Month::July);
+    // Expected intermediate-rounding results calculated with NumPy float16, float32, and float64.
+    for (width, wet_dc, dry_dc, wet_dmc, dry_dmc) in [
+        (
+            2,
+            301.547_851_562_5,
+            104.6875,
+            155.940_124_511_718_75,
+            49.342_273_437_5,
+        ),
+        (
+            4,
+            301.548_243_999_481_2,
+            104.717_453_002_929_69,
+            155.940_705_418_586_73,
+            49.342_854_344_367_98,
+        ),
+        (
+            8,
+            301.548_255,
+            104.717_455,
+            155.940_708_244_844_76,
+            49.342_854_4,
+        ),
+    ] {
+        let single = width < 8;
+        for (wet, dc, rain, dmc) in [(false, dry_dc, 1.5, dry_dmc), (true, wet_dc, 3., wet_dmc)] {
+            let actual_dc = dc_from_log_ratio(
+                97.678,
+                wet,
+                0.736_272,
+                7.678_91,
+                july,
+                (single, width, width),
+            );
+            let actual_dmc = dmc_from_moisture(47.812, rain, july, 1234.56, 8., single, width);
+            assert!(
+                (actual_dc - dc).abs() < 1e-10,
+                "DC width {width}, wet {wet}: {actual_dc}"
+            );
+            assert!(
+                (actual_dmc - dmc).abs() < 1e-10,
+                "DMC width {width}, wet {wet}: {actual_dmc}"
+            );
+        }
+    }
+    assert!(dc_from_log_ratio(10., true, f64::INFINITY, 0., july, (false, 8, 8)).is_nan());
+    for (previous, rain, moisture) in [
+        (10., f64::NAN, 8.),
+        (f64::NAN, 3., 8.),
+        (f64::INFINITY, 3., 8.),
+        (10., 3., 0.),
+    ] {
+        assert!(dmc_from_moisture(previous, rain, july, 0., moisture, false, 8).is_nan());
+    }
+}
+
+#[test]
 fn indices() {
     group(INDICES);
     assert_eq!(daily_bui(0., 0.), 0.);
@@ -179,6 +308,20 @@ fn indices() {
             finite,
             "dailyISI-{bits}"
         );
+    }
+}
+
+#[test]
+fn input_errors_report_the_value_and_range() {
+    for (error, message) in [
+        (InputError::MonthOutOfRange(13), "month 13 outside 1..=12"),
+        (InputError::InvalidLawsonHour(24), "hour 24 outside 0..=23"),
+        (
+            InputError::InvalidLawsonMinute(60),
+            "minute 60 outside 0..=59",
+        ),
+    ] {
+        assert_eq!(error.to_string(), message);
     }
 }
 

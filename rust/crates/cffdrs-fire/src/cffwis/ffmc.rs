@@ -4,8 +4,8 @@ use super::{masked_divide, masked_power};
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub struct FfmcTerms {
-    /// Moisture content before rainfall.
-    pub initial_moisture: f64,
+    /// Moisture content after applying rainfall for this update.
+    pub rain_adjusted_moisture: f64,
     /// Equilibrium moisture content for drying.
     pub drying_equilibrium: f64,
     /// Equilibrium moisture content for wetting.
@@ -118,11 +118,15 @@ fn terms(
     coefficient: f64,
     rate_scale: f64,
     humidity_factor: f64,
+    rain: f64,
 ) -> FfmcTerms {
     let rh = weather.relative_humidity_pct;
     let (drying_equilibrium, wetting_equilibrium) = equilibrium(weather, humidity_factor);
     FfmcTerms {
-        initial_moisture: masked_divide(coefficient * (101. - previous), 59.5 + previous),
+        rain_adjusted_moisture: rain_moisture(
+            masked_divide(coefficient * (101. - previous), 59.5 + previous),
+            rain,
+        ),
         drying_equilibrium,
         wetting_equilibrium,
         drying_rate: rate(rh / 100., weather, wind_root, rate_scale),
@@ -146,11 +150,7 @@ pub fn daily_ffmc_with_terms(previous_ffmc: f64, weather: FfmcWeather, terms: Ff
     {
         return f64::NAN;
     }
-    let rain = weather.precipitation_mm;
-    let m = rain_moisture(
-        terms.initial_moisture,
-        if rain > 0.5 { rain - 0.5 } else { rain },
-    );
+    let m = terms.rain_adjusted_moisture;
     let (ed, ew) = (terms.drying_equilibrium, terms.wetting_equilibrium);
     let moisture = if m < ed && m < ew {
         ew - masked_divide(ew - m, masked_power(10., terms.wetting_rate))
@@ -167,6 +167,7 @@ pub fn daily_ffmc_with_terms(previous_ffmc: f64, weather: FfmcWeather, terms: Ff
 #[must_use]
 pub fn daily_ffmc_with_wind_root(previous_ffmc: f64, weather: FfmcWeather, wind_root: f64) -> f64 {
     let rh = weather.relative_humidity_pct;
+    let rain = weather.precipitation_mm;
     let inputs = terms(
         previous_ffmc,
         weather,
@@ -174,6 +175,7 @@ pub fn daily_ffmc_with_wind_root(previous_ffmc: f64, weather: FfmcWeather, wind_
         PRECISE_COEFFICIENT,
         0.581,
         1. - 1. / (rh * 0.115).exp(),
+        if rain > 0.5 { rain - 0.5 } else { rain },
     );
     daily_ffmc_with_terms(previous_ffmc, weather, inputs)
 }
@@ -192,6 +194,7 @@ pub fn hourly_ffmc(previous_ffmc: f64, weather: FfmcWeather, options: HourlyFfmc
         coefficient,
         0.0579,
         1. - (-weather.relative_humidity_pct * 0.115).exp(),
+        weather.precipitation_mm,
     );
     hourly_ffmc_with_terms(previous_ffmc, weather, options, inputs)
 }
@@ -215,7 +218,7 @@ pub fn hourly_ffmc_with_terms(
         HourlyFfmcMode::Original => 147.2,
         HourlyFfmcMode::Precise => PRECISE_COEFFICIENT,
     };
-    let m = rain_moisture(terms.initial_moisture, weather.precipitation_mm);
+    let m = terms.rain_adjusted_moisture;
     let (ed, ew) = (terms.drying_equilibrium, terms.wetting_equilibrium);
     if ed >= m && m >= ew {
         return code(m, coefficient);

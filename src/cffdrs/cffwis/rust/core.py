@@ -1,12 +1,13 @@
 """NumPy compatibility boundary for the native FWI equations."""
 
 import warnings
-from functools import wraps
 from hashlib import sha256
 from importlib import import_module
 from math import prod
 
 import numpy as np
+
+from cffdrs._backend import wrap_backend_function
 
 from .. import _inputs
 from .. import python as reference
@@ -20,11 +21,22 @@ def _calculate(operation, inputs):
     if inputs.missing is not None:
         return inputs.missing
 
-    if any(type(value.data) is not np.ndarray or value.dtype.kind not in "buif" for value in inputs.values):
+    if any(type(value.data) not in (np.ndarray, np.memmap) for value in inputs.values):
         raise NotImplementedError("Custom array arithmetic requires cffdrs.set_backend('python').")
+    if operation != "diurnal_ffmc_lawson" and any(value.dtype.kind not in "buif" for value in inputs.values):
+        raise NotImplementedError("Custom numeric dtypes require cffdrs.set_backend('python').")
     values = list(inputs.values)
     options = inputs.options
-    if operation in ("daily_dc", "daily_dmc", "startup_dc"):
+    strict = _strict_errors()
+    legacy_precision = _precision.LEGACY_PROMOTION
+    prepared = strict or (legacy_precision and any(v.dtype != np.float64 for v in inputs.values))
+    if operation == "daily_bui" and strict:
+        dmc, dc = values
+        total = dmc + 0.4 * dc
+        0.8 * dmc * dc / total
+        0.8 * dc / total
+        (0.0114 * dmc) ** 1.7
+    elif operation in ("daily_dc", "daily_dmc", "startup_dc"):
         # The Python latitude table uses the underlying data even on partially
         # masked grids. NaN selects the default northern band.
         lat = values[-1].data
@@ -36,7 +48,7 @@ def _calculate(operation, inputs):
             # float16 for int8/uint8. The reference suppresses RuntimeWarning here.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
-                if _strict_errors() or np.any(np.abs(values[0].data) > 30000):
+                if strict or np.any(np.abs(values[0].data) > 30000):
                     np.exp(0.023 * values[0])
                 values.append(np.log(values[0]))
         else:
@@ -45,7 +57,7 @@ def _calculate(operation, inputs):
                 spring_moisture < fall_moisture, 0, (spring_moisture - fall_moisture) / fall_moisture
             )
             negative_dc = -fall_dc
-            if _strict_errors() or np.any(np.abs(negative_dc.data.astype(float)) > 280000):
+            if strict or np.any(np.abs(negative_dc.data.astype(float)) > 280000):
                 np.exp(negative_dc / 400)
             values = [negative_dc, recharge, precip, temp, lat]
     elif operation == "hourly_ffmc":
@@ -54,7 +66,6 @@ def _calculate(operation, inputs):
             # Use NumPy's promotion and exception for unsupported time-step arithmetic.
             np.multiply(np.ones(1), step)
             raise NotImplementedError("Custom time-step arithmetic requires cffdrs.set_backend('python').")
-        _check_ffmc(values, hourly=True)
         values.append(np.ma.asarray(step))
         options = (bool(precise),)
     elif operation == "diurnal_ffmc_lawson":
@@ -66,13 +77,14 @@ def _calculate(operation, inputs):
         _require_stock_lawson()
         options = (int(np.asarray(hour, dtype=np.int32).item()), int(np.asarray(minute, dtype=np.int32).item()))
     elif operation == "daily_ffmc":
-        _check_ffmc(values, hourly=False)
-        values.append(np.sqrt(values[3]))
+        if not prepared:
+            _check_ffmc(values, hourly=False)
+            values.append(np.sqrt(values[3]))
     elif operation == "daily_dsr":
         fwi = values[0]
         dtype = _precision.result_dtype(operation, inputs) if _precision.LEGACY_PROMOTION else np.float64
         overflow_threshold = float(np.finfo(dtype).max) ** (1 / 1.77)
-        if _strict_errors() or np.any(np.abs(fwi.data.astype(float)) >= overflow_threshold):
+        if strict or np.any(np.abs(fwi.data.astype(float)) >= overflow_threshold):
             # Masked power masks overflow before the final scale is applied.
             power_mask = np.ma.getmaskarray(fwi ** 1.77)
             values[0] = np.ma.array(fwi, mask=power_mask)
@@ -82,13 +94,12 @@ def _calculate(operation, inputs):
         # Both wind expressions are eagerly evaluated by NumPy, including its
         # floating-point policy for extreme winds.
         wind = inputs.values[0]
-        if _strict_errors() or np.any(np.abs(wind.data.astype(float)) > 8000):
+        if not prepared and np.any(np.abs(wind.data.astype(float)) > 8000):
             np.exp(-0.0818 * (wind - 28))
             np.exp(0.05039 * wind)
 
-    legacy_precision = _precision.LEGACY_PROMOTION
-    if legacy_precision:
-        values, options = _precision.prepare(operation, inputs, values, options)
+    if prepared:
+        values, options = _precision.prepare(operation, inputs, values, options, check_errors=strict)
     values = [np.ma.asarray(v, dtype=np.float64).filled(np.nan) for v in values]
     shape = np.broadcast_shapes(*(v.shape for v in values))
     columns = [
@@ -151,8 +162,11 @@ def _check_fwi(isi, bui):
 def _require_stock_lawson():
     digest = sha256()
     try:
-        for name in ("MAIN", "L", "M", "H", "RHCLASS"):
-            digest.update(np.asarray(getattr(lawson_tables, name), dtype="<f8").tobytes())
+        for name, shape in (("MAIN", (22, 39)), ("L", (9, 39)), ("M", (9, 39)), ("H", (9, 39)), ("RHCLASS", (32, 2))):
+            table = np.asarray(getattr(lawson_tables, name), dtype="<f8")
+            if table.shape != shape:
+                break
+            digest.update(table.tobytes())
     except (TypeError, ValueError):
         pass
     if digest.hexdigest() != _STOCK_LAWSON_DIGEST:
@@ -160,10 +174,18 @@ def _require_stock_lawson():
 
 
 def _strict_errors():
-    return any(mode not in ("warn", "ignore") for mode in np.geterr().values())
+    modes = np.geterr().values()
+    if any(mode not in ("warn", "ignore") for mode in modes):
+        return True
+    # NumPy's warn mode uses Python's active warning filters. Let NumPy
+    # issue the warning so filters by message, module and category still apply.
+    return "warn" in modes and (
+        warnings.defaultaction == "error"
+        or any(action == "error" and issubclass(RuntimeWarning, category) for action, _, category, _, _ in warnings.filters)
+    )
 
 
-@wraps(reference.dailyBUI)
+@wrap_backend_function(reference.dailyBUI)
 def dailyBUI(
         dmc: int | float | np.ndarray,
         dc: int | float | np.ndarray
@@ -172,7 +194,7 @@ def dailyBUI(
     return _calculate("daily_bui", inputs)
 
 
-@wraps(reference.dailyDC)
+@wrap_backend_function(reference.dailyDC)
 def dailyDC(
         dc0: int | float | np.ndarray,
         temp: int | float | np.ndarray,
@@ -185,7 +207,7 @@ def dailyDC(
     return _calculate("daily_dc", inputs)
 
 
-@wraps(reference.dailyDMC)
+@wrap_backend_function(reference.dailyDMC)
 def dailyDMC(
         dmc0: int | float | np.ndarray,
         temp: int | float | np.ndarray,
@@ -199,13 +221,13 @@ def dailyDMC(
     return _calculate("daily_dmc", inputs)
 
 
-@wraps(reference.dailyDSR)
+@wrap_backend_function(reference.dailyDSR)
 def dailyDSR(fwi: int | float | np.ndarray) -> float | np.ndarray:
     inputs = _inputs.daily_dsr(fwi)
     return _calculate("daily_dsr", inputs)
 
 
-@wraps(reference.dailyFFMC)
+@wrap_backend_function(reference.dailyFFMC)
 def dailyFFMC(ffmc0: int | float | np.ndarray,
               temp: int | float | np.ndarray,
               rh: int | float | np.ndarray,
@@ -215,7 +237,7 @@ def dailyFFMC(ffmc0: int | float | np.ndarray,
     return _calculate("daily_ffmc", inputs)
 
 
-@wraps(reference.dailyFWI)
+@wrap_backend_function(reference.dailyFWI)
 def dailyFWI(
         isi: int | float | np.ndarray,
         bui: int | float | np.ndarray
@@ -224,7 +246,7 @@ def dailyFWI(
     return _calculate("daily_fwi", inputs)
 
 
-@wraps(reference.dailyISI)
+@wrap_backend_function(reference.dailyISI)
 def dailyISI(
         wind: int | float | np.ndarray,
         ffmc: int | float | np.ndarray,
@@ -234,7 +256,7 @@ def dailyISI(
     return _calculate("daily_isi", inputs)
 
 
-@wraps(reference.diurnalFFMC_lawson)
+@wrap_backend_function(reference.diurnalFFMC_lawson)
 def diurnalFFMC_lawson(
         ffmc_1200: float | np.ndarray,
         rh_1200: float | np.ndarray,
@@ -245,7 +267,7 @@ def diurnalFFMC_lawson(
     return _calculate("diurnal_ffmc_lawson", inputs)
 
 
-@wraps(reference.hourlyFFMC)
+@wrap_backend_function(reference.hourlyFFMC)
 def hourlyFFMC(
         ffmc0: int | float | np.ndarray,
         temp: int | float | np.ndarray,
@@ -282,7 +304,7 @@ def require_native(extension):
     return namespace
 
 
-@wraps(reference.startupDC)
+@wrap_backend_function(reference.startupDC)
 def startupDC(
         dc_stop: int | float | np.ndarray,
         moist_stop: int | float | np.ndarray,
@@ -291,12 +313,4 @@ def startupDC(
         temp: int | float | np.ndarray,
         month: int | str,
         lat: int | float | np.ndarray = 49.0,
-        lat_adjust: bool = False
-) -> float | np.ndarray:
-    inputs = _inputs.startup_dc(dc_stop, moist_stop, moist_start, precip_ow, temp, month, lat, lat_adjust)
-    return _calculate("startup_dc", inputs)
-
-try:
-    _native = require_native(import_module("cffdrs._rust"))
-except (ImportError, OSError) as error:
-    raise ImportError(f"Rust FWI requires the cffdrs-fire extension: {error}") from error
+        lat_a

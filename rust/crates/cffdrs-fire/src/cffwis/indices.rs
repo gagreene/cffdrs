@@ -12,20 +12,39 @@ pub enum IsiWind {
 /// Buildup Index from the Duff Moisture Code and Drought Code.
 #[must_use]
 pub fn daily_bui(dmc: f64, dc: f64) -> f64 {
-    if dc.is_nan() || dmc.is_nan() {
+    daily_bui_with_factors(
+        dmc,
+        0.4 * dc,
+        0.8 * dc,
+        0.8 * dmc * dc,
+        masked_power(0.0114 * dmc, 1.7),
+    )
+}
+
+/// Complete a BUI update from products stored at their grid precision.
+#[doc(hidden)]
+#[must_use]
+pub fn daily_bui_with_factors(
+    dmc: f64,
+    threshold: f64,
+    dc_factor: f64,
+    numerator: f64,
+    penalty: f64,
+) -> f64 {
+    if threshold.is_nan() || dmc.is_nan() {
         return f64::NAN;
     }
     if dmc == 0. {
         return 0.;
     }
-    let sum = dmc + 0.4 * dc;
+    let sum = dmc + threshold;
     if sum == 0. {
         return f64::NAN;
     }
-    let bui = if dmc <= 0.4 * dc {
-        masked_divide(0.8 * dmc * dc, sum)
+    let bui = if dmc <= threshold {
+        masked_divide(numerator, sum)
     } else {
-        dmc - (1. - masked_divide(0.8 * dc, sum)) * (0.92 + masked_power(0.0114 * dmc, 1.7))
+        dmc - (1. - masked_divide(dc_factor, sum)) * (0.92 + penalty)
     };
     bui.clamp(0., f64::INFINITY)
 }
@@ -49,7 +68,13 @@ pub fn daily_fwi(isi: f64, bui: f64) -> f64 {
     } else {
         1000. / (25. + 108.64 * (-0.023 * bui).exp())
     };
-    let b = 0.1 * isi * fuel;
+    daily_fwi_from_intensity(0.1 * isi * fuel)
+}
+
+/// Complete a Fire Weather Index from the intermediate fire intensity.
+#[doc(hidden)]
+#[must_use]
+pub fn daily_fwi_from_intensity(b: f64) -> f64 {
     if b == f64::INFINITY {
         return f64::NAN;
     }
@@ -79,4 +104,28 @@ pub fn daily_isi_with_factors(moisture: f64, wind_factor: f64) -> f64 {
     let fuel =
         91.9 * (-0.1386 * moisture).exp() * (1. + masked_power(moisture, 5.31) / 49_300_000.);
     (0.208 * wind_factor * fuel).clamp(0., f64::INFINITY)
+}
+
+/// Evaluate the fine-fuel and wind responses at the input grid's precision.
+#[doc(hidden)]
+#[must_use]
+pub fn daily_isi_with_grid_precision(
+    moisture: f64,
+    wind_factor: f64,
+    moisture_bytes: u8,
+    wind_bytes: u8,
+) -> f64 {
+    let round = |x| super::grid_round(x, moisture_bytes);
+    let power = round(moisture.powf(round(5.31)));
+    if !power.is_finite() {
+        return f64::NAN;
+    }
+    let exponential = round(round(-0.1386) * moisture).exp();
+    let drying = round(round(91.9) * round(exponential));
+    let fuel = drying * (1. + power / 49_300_000.);
+    let wind = super::grid_round(
+        super::grid_round(0.208, wind_bytes) * wind_factor,
+        wind_bytes,
+    );
+    (wind * fuel).clamp(0., f64::INFINITY)
 }

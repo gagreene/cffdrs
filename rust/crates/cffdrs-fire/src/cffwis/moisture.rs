@@ -125,6 +125,68 @@ pub fn daily_dmc_with_rain_terms(
     (base + dry).clamp(0., f64::INFINITY)
 }
 
+/// Complete a DC update with the logarithm of the water ratio at grid precision.
+#[doc(hidden)]
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn dc_from_log_ratio(
+    previous_dc: f64,
+    use_water_ratio: bool,
+    log_ratio: f64,
+    temperature_term: f64,
+    day_length: DayLength,
+    precision: (bool, u8, u8),
+) -> f64 {
+    let (single_log, evaporation_bytes, dry_base_bytes) = precision;
+    let base = if !use_water_ratio {
+        previous_dc
+    } else if !log_ratio.is_finite() {
+        return f64::NAN;
+    } else if single_log {
+        f64::from(400_f32 * log_ratio as f32)
+    } else {
+        400. * log_ratio
+    };
+    let round = |x| super::grid_round(x, evaporation_bytes);
+    let drying = round(0.5 * round(temperature_term + round(day_length.dc_factor())));
+    let result = if use_water_ratio {
+        base + drying
+    } else {
+        super::grid_round(base + drying, dry_base_bytes)
+    };
+    result.clamp(0., f64::INFINITY)
+}
+
+/// Complete the DMC update using source-precision moisture and weather terms.
+#[doc(hidden)]
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn dmc_from_moisture(
+    previous: f64,
+    precip: f64,
+    day: DayLength,
+    drying: f64,
+    moisture: f64,
+    single_log: bool,
+    drying_bytes: u8,
+) -> f64 {
+    if precip.is_nan() || previous.is_nan() {
+        return f64::NAN;
+    }
+    let base = if precip <= 1.5 {
+        previous
+    } else if !previous.is_finite() || moisture <= 0. {
+        return f64::NAN;
+    } else if single_log {
+        f64::from(244.72_f32 - 43.43_f32 * (moisture as f32).ln())
+    } else {
+        244.72 - 43.43 * moisture.ln()
+    };
+    let round = |x| super::grid_round(x, drying_bytes);
+    let increment = round(round(drying * round(day.dmc_factor())) * round(1e-4));
+    (base + increment).clamp(0., f64::INFINITY)
+}
+
 /// Spring Drought Code from fall storage and effective overwinter recharge.
 #[must_use]
 pub fn startup_dc(input: StartupDcInput, day_length: DayLength) -> f64 {
