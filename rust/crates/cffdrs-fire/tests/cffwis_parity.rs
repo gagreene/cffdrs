@@ -147,7 +147,7 @@ fn ffmc() {
 }
 
 #[test]
-fn hourly_ffmc_at_drying_equilibrium_uses_the_wetting_branch_if_below_wetting_equilibrium() {
+fn ffmc_respects_equilibrium_endpoints() {
     let weather = FfmcWeather {
         temperature_c: 20.,
         relative_humidity_pct: 50.,
@@ -168,6 +168,27 @@ fn hourly_ffmc_at_drying_equilibrium_uses_the_wetting_branch_if_below_wetting_eq
     let wet = 16. - (16. - 14.) * 0.1;
     let expected = 59.5 * (250. - wet) / (250. * 59.5 / 101. + wet);
     assert!((hourly_ffmc_with_terms(88., weather, options, terms) - expected).abs() < 1e-12);
+    let equilibrium_code = 59.5 * (250. - 14.) / (250. * 59.5 / 101. + 14.);
+    assert!((daily_ffmc_with_terms(88., weather, terms) - equilibrium_code).abs() < 1e-12);
+    // At either endpoint the equilibrium branch bypasses undefined rate and time-step terms.
+    for (drying, wetting) in [(16., 14.), (14., 12.)] {
+        let endpoint = FfmcTerms {
+            drying_equilibrium: drying,
+            wetting_equilibrium: wetting,
+            drying_rate: f64::NAN,
+            wetting_rate: f64::NAN,
+            ..terms
+        };
+        let missing_step = HourlyFfmcOptions {
+            time_step_hours: f64::NAN,
+            ..options
+        };
+        assert!((daily_ffmc_with_terms(88., weather, endpoint) - equilibrium_code).abs() < 1e-12);
+        assert!(
+            (hourly_ffmc_with_terms(88., weather, missing_step, endpoint) - equilibrium_code).abs()
+                < 1e-12
+        );
+    }
 }
 
 #[test]
@@ -283,6 +304,12 @@ fn grid_precision_moisture_codes() {
             );
         }
     }
+    let missing_latitude = DayLength {
+        latitude_deg: f64::NAN,
+        ..july
+    };
+    assert!(startup_dc_with_recharge(-100., 0.5, 10., 20., missing_latitude).is_nan());
+    assert!(startup_dc_with_recharge(f64::NEG_INFINITY, 0.5, 10., 20., july).is_nan());
     assert!(dc_from_log_ratio(10., true, f64::INFINITY, 0., july, (false, 8, 8)).is_nan());
     for (previous, rain, moisture) in [
         (10., f64::NAN, 8.),

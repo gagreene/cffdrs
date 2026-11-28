@@ -81,7 +81,8 @@ def _targeted_cases():
     for name, inputs in regressions.items():
         for i, args in enumerate(inputs):
             yield name, f'masked-intermediate-{i}', args
-    for args in [[0., 0.], *([x, 100.] for x in _neighbors(40.)), [-1., 2.5]]:
+    for args in [[0., 0.], *([x, 100.] for x in _neighbors(40.)), [10., 100.], [60., 100.],
+                 [-4., -10.], [-1., 2.5]]:
         yield 'dailyBUI', repr(args), args
     for x in [0., -0., -1., math.inf, -math.inf]:
         yield 'dailyDSR', repr(x), [x]
@@ -104,7 +105,7 @@ def _targeted_cases():
         for previous in [*_neighbors(33.), *_neighbors(65.)]:
             for temp in _neighbors(-1.1):
                 yield 'dailyDMC', f'{rain}-{previous}-{temp}', [previous, temp, 50., rain, 7, 49., False]
-    for fall, spring in [(20., 10.), (20., 20.), (20., 30.), (0., 20.)]:
+    for fall, spring in [(20., 10.), (20., 20.), (20., 30.), (0., 20.), (0., 0.)]:
         yield 'startupDC', f'{fall}-{spring}', [100., fall, spring, 100., 20., 7, 49., True]
     for name in ['dailyFFMC', 'hourlyFFMC']:
         for prev in [0., 101., 88., 85., *_neighbors(59.5 * 100 / (250 * 59.5 / 101 + 150))]:
@@ -121,6 +122,8 @@ def _targeted_cases():
         args = [prev, 16. + i, 80. - i * 4, 12., float(i % 4), 0.5, bool(i % 2)]
         yield 'hourlyFFMC', f'sequence-{i}', args
         prev = float(core.hourlyFFMC(*args))
+    for rh in [57., 58., 59., 76., 77., 78.]:
+        yield 'diurnalFFMC_lawson', f'morning-class-boundary-{rh}', [85., rh, 7, 10]
     yield 'diurnalFFMC_lawson', 'between-unevenly-spaced-knots', [46.5, 70., 14, 37]
     yield 'diurnalFFMC_lawson', 'missing-rh-main-table', [85., math.nan, 13, 0]
     for hour in range(24):
