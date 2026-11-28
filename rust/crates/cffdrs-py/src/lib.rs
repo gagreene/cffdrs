@@ -17,8 +17,8 @@ const PCT_DEAD_FIR_DEFAULT: f64 = 35.0;
 const GRASS_FUEL_LOAD_DEFAULT: f64 = 0.35;
 
 /// The compiled backend exposed as `cffdrs._rust` by the mixed Python/Rust wheel.
-#[pymodule]
-fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pymodule(name = "_rust")]
+fn initialize_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__core_version__", cffdrs_fire::VERSION)?;
     m.add_function(wrap_pyfunction!(run_fbp_grid, m)?)?;
     m.add_class::<fbp_grid::FbpGrid>()?;
