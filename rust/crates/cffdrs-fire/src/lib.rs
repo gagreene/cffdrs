@@ -133,6 +133,7 @@ struct ReadmeDoctests;
 extern crate self as cffdrs_fire;
 
 pub mod cffbps;
+pub mod cffwis;
 
 // Preserve existing imports for the FBP API.
 pub use cffbps::{fbp, fbp_grid, field, fuel, grid, percentile, stage, state};
