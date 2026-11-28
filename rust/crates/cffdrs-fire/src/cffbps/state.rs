@@ -7,21 +7,21 @@
 //! state can be advanced stage by stage, inspected or changed between stages
 //! with [`CellState::get`] / [`CellState::set`], and converted to an
 //! [`FbpResult`] at any point. Running [`Stage::ALL`] in order on
-//! [`CellState::from_input`] is [`fbp::run`](crate::fbp::run).
+//! [`CellState::from_input`] is [`fbp::run`](crate::cffbps::fbp::run).
 
-use crate::behavior::{calc_fire_intensity_class, calc_fire_type, calc_hfi};
-use crate::consumption::{calc_cfc, calc_sfc, calc_tfc, without_spread, SurfaceFuel};
-use crate::crown::{calc_csfi, calc_rso, cfb_from_ros, directional_cfb, final_cfb};
-use crate::fbp::{FbpInput, FbpResult};
-use crate::field::Field;
-use crate::foliar_moisture::{calc_foliar_moisture, FoliarMoisture};
-use crate::fuel::{CrownFuel, FuelType, RosParams};
-use crate::growth::calc_accel_param;
-use crate::normalize::{invert_wind_aspect, normalize, Normalized};
-use crate::percentile::{percentile_ros, percentile_tinv, wind_decay};
-use crate::ros::{c6_cros, c6_hros, calc_ros, Ros};
-use crate::slope_wind::{calc_isi_rsi_be, calc_isz, calc_sf, Isz, SpreadIndices};
-use crate::stage::Stage;
+use super::behavior::{calc_fire_intensity_class, calc_fire_type, calc_hfi};
+use super::consumption::{calc_cfc, calc_sfc, calc_tfc, without_spread, SurfaceFuel};
+use super::crown::{calc_csfi, calc_rso, cfb_from_ros, directional_cfb, final_cfb};
+use super::fbp::{FbpInput, FbpResult};
+use super::field::Field;
+use super::foliar_moisture::{calc_foliar_moisture, FoliarMoisture};
+use super::fuel::{CrownFuel, FuelType, RosParams};
+use super::growth::calc_accel_param;
+use super::normalize::{invert_wind_aspect, normalize, Normalized};
+use super::percentile::{percentile_ros, percentile_tinv, wind_decay};
+use super::ros::{c6_cros, c6_hros, calc_ros, Ros};
+use super::slope_wind::{calc_isi_rsi_be, calc_isz, calc_sf, Isz, SpreadIndices};
+use super::stage::Stage;
 
 /// The scalar (not per-field) inputs of the stages.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -350,7 +350,7 @@ impl CellState {
         }
     }
 
-    /// The state [`fbp::run`](crate::fbp::run) starts from: the template with
+    /// The state [`fbp::run`](crate::cffbps::fbp::run) starts from: the template with
     /// the inputs of `input`, normalised as `FBP.initialize` does (`long` is
     /// stored as its magnitude; `wd` and `aspect` hold the inputs until
     /// `invertWindAspect` runs). `hros_override` replaces `calcROS`'s head ROS, as in [`FbpInput`].

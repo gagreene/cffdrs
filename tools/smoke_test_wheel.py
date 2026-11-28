@@ -13,8 +13,12 @@ percentile-growth run, a Fortran-ordered input, and rejection of an invalid date
 """
 from __future__ import annotations
 
+import argparse
 import sys
+import tomllib
 from importlib.metadata import distribution
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -24,6 +28,9 @@ from cffdrs.cffbps import FBP as AutoFBP
 from cffdrs.cffbps.common.constants import valid_outputs
 from cffdrs.cffbps.python import FBP as PythonFBP
 from cffdrs.cffbps.rust import FBP as RustFBP
+from cffdrs.cffwis import dailyBUI
+from cffdrs.cffwis import python as python_fwi
+from cffdrs.cffwis import rust as rust_fwi
 
 FIELDS = ["hros", "bros", "raz", "wsv", "hfi", "rso", "sros", "sfc", "fmc", "accel"]
 SCALARS = dict(wx_date=20230615, ffmc=91.2, bui=76.4, pdf=42.0, gfl=0.41)
@@ -33,6 +40,18 @@ def assert_close(a, b, label):
     for name in FIELDS:
         if not np.allclose(a[name], b[name], rtol=1e-9, atol=1e-12, equal_nan=True):
             raise AssertionError(f"{label}: {name} differs between Rust and Python")
+
+
+def check_fwi():
+    cffdrs.set_backend("auto")
+    dmc = np.ma.array([[10.], [20.]], mask=[[False], [True]])
+    dc = np.array([50., 100.])
+    expected = python_fwi.dailyBUI(dmc, dc)
+    with patch.object(_rust.cffwis, "daily_bui", wraps=_rust.cffwis.daily_bui) as native:
+        np.testing.assert_allclose(dailyBUI(dmc, dc), expected, equal_nan=True)
+        native.assert_called_once()
+    np.testing.assert_allclose(rust_fwi.dailyBUI(dmc, dc), expected, equal_nan=True)
+    rust_fwi.require_native(_rust)
 
 
 def check_public_facades():
@@ -58,6 +77,15 @@ def check_public_facades():
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wheel", type=Path)
+    parser.add_argument("--core-manifest", type=Path)
+    options = parser.parse_args()
+    if options.wheel:
+        assert distribution("cffdrs-fire").version == options.wheel.name.split("-")[1]
+    if options.core_manifest:
+        with options.core_manifest.open("rb") as manifest:
+            assert _rust.__core_version__ == tomllib.load(manifest)["package"]["version"]
     wheel_metadata = distribution("cffdrs-fire").read_text("WHEEL")
     assert wheel_metadata is not None and any(
         line.startswith("Tag: cp311-abi3-") for line in wheel_metadata.splitlines()
@@ -68,6 +96,7 @@ def main() -> None:
     print(f"cffdrs {getattr(cffdrs, '__version__', '?')} from {location}")
     print(f"cffdrs._rust core {_rust.__core_version__} from {_rust.__file__}")
 
+    check_fwi()
     check_public_facades()
     g = make_grid()
     for percentile in (50, 90, 10):

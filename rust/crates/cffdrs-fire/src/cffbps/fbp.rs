@@ -10,13 +10,13 @@
 //! snapshot (`tests/cffbps/data/golden/wotton2009_scalar_snapshot.json`) —
 //! the same file the Python suite validates against.
 
-pub use crate::foliar_moisture::is_valid_wx_date;
+pub use super::foliar_moisture::is_valid_wx_date;
 
 #[cfg(test)]
-use crate::stage::Stage;
+use super::stage::Stage;
 
 #[cfg(test)]
-use crate::state::CellState;
+use super::state::CellState;
 
 /// Scalar inputs for one cell, matching `FBP.initialize` in the Python
 /// package. NaN in any numeric field means a missing/masked value and
@@ -351,9 +351,9 @@ impl FbpResult {
 /// fallbacks. For such a code (checked for 0, 19, 20 and 99) `sfc`, `rso`,
 /// `tfc` and `hfi` are NaN, while `hros`, `bros` and `cfb` are 0, `fi_class` is
 /// -99 and `fmc` is finite; `fire_type` is 0 (1 for code 0), not NaN. Only
-/// the grid pass replaces these: [`grid::run_grid`](crate::grid::run_grid)
+/// the grid pass replaces these: [`grid::run_grid`](crate::cffbps::grid::run_grid)
 /// forces every output to NaN for a non-modeled cell, and
-/// [`grid::NonModeled::PythonCompat`](crate::grid::NonModeled::PythonCompat)
+/// [`grid::NonModeled::PythonCompat`](crate::cffbps::grid::NonModeled::PythonCompat)
 /// gives the Python package's values. An invalid `wx_date` is treated as missing (NaN foliar
 /// moisture, so NaN `rso` for codes 1..=13 and, for crowning fuels at any
 /// percentile other than 50, NaN percentile-adjusted `hros`/`bros`); use
@@ -399,8 +399,8 @@ impl FbpResult {
 /// ```
 ///
 /// `run` is the fused straight-line pass; it gives bit-for-bit the same result
-/// as applying every [`crate::stage::Stage`] in [`crate::stage::Stage::ALL`] order to a
-/// [`crate::state::CellState::from_input`] (a test pins this). See [`crate::state`] to run
+/// as applying every [`crate::cffbps::stage::Stage`] in [`crate::cffbps::stage::Stage::ALL`] order to a
+/// [`crate::cffbps::state::CellState::from_input`] (a test pins this). See [`crate::cffbps::state`] to run
 /// the stages one at a time.
 #[must_use]
 pub fn run(input: &FbpInput) -> FbpResult {
@@ -413,16 +413,16 @@ pub fn run(input: &FbpInput) -> FbpResult {
 // One straight-line pass that mirrors the Python `FBP` pipeline stage by stage.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn run_fused(input: &FbpInput) -> FbpResult {
-    use crate::behavior::{calc_fire_intensity_class, calc_fire_type, calc_hfi};
-    use crate::consumption::{calc_cfc, calc_sfc, calc_tfc, without_spread, SurfaceFuel};
-    use crate::crown::{calc_csfi, calc_rso, cfb_from_ros, directional_cfb, final_cfb};
-    use crate::foliar_moisture::calc_foliar_moisture;
-    use crate::fuel::{CrownFuel, FuelType, RosParams};
-    use crate::growth::calc_accel_param;
-    use crate::normalize::{invert_wind_aspect, normalize, Normalized};
-    use crate::percentile::{percentile_ros, percentile_tinv, wind_decay};
-    use crate::ros::{c6_cros, c6_hros, calc_ros, Ros};
-    use crate::slope_wind::{calc_isi_rsi_be, calc_isz, calc_sf, Isz, SpreadIndices};
+    use super::behavior::{calc_fire_intensity_class, calc_fire_type, calc_hfi};
+    use super::consumption::{calc_cfc, calc_sfc, calc_tfc, without_spread, SurfaceFuel};
+    use super::crown::{calc_csfi, calc_rso, cfb_from_ros, directional_cfb, final_cfb};
+    use super::foliar_moisture::calc_foliar_moisture;
+    use super::fuel::{CrownFuel, FuelType, RosParams};
+    use super::growth::calc_accel_param;
+    use super::normalize::{invert_wind_aspect, normalize, Normalized};
+    use super::percentile::{percentile_ros, percentile_tinv, wind_decay};
+    use super::ros::{c6_cros, c6_hros, calc_ros, Ros};
+    use super::slope_wind::{calc_isi_rsi_be, calc_isz, calc_sf, Isz, SpreadIndices};
 
     let ft = FuelType::from_code(input.fuel_type);
 
@@ -620,7 +620,7 @@ pub(crate) fn run_stages(input: &FbpInput) -> FbpResult {
 // which `lib.rs` aliases for tests). Declared here, not inside `mod tests`, so
 // the path does not climb out of a directory that does not exist (Linux).
 #[cfg(test)]
-#[path = "../tests/common/cases.rs"]
+#[path = "../../tests/common/cases.rs"]
 mod cases;
 
 #[cfg(test)]

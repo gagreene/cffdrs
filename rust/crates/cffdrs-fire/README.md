@@ -7,11 +7,40 @@ time over a whole grid. It has no dependencies and forbids `unsafe` code. The mi
 It mirrors the Python package [`cffdrs-fire`](https://pypi.org/project/cffdrs-fire/) function by function (that
 package is the reference and bundles this crate as its optional Rust backend) and is validated against the same
 golden fixtures. Floating-point results agree with the Python reference to a relative tolerance of 1e-9, and integer
-results agree exactly. Only the FBP system is implemented here: the Fire Weather Index (FWI) system is Python-only.
+results agree exactly. The `cffwis` module computes daily FWI, recursive hourly FFMC, Lawson interpolation, and spring startup DC.
 
 ```toml
 [dependencies]
-cffdrs-fire = "0.4"
+cffdrs-fire = "0.5"
+```
+
+## Weather indices and fire behaviour
+
+```rust
+use cffdrs_fire::{cffbps, cffwis};
+
+let weather = cffwis::FfmcWeather {
+    temperature_c: 20.0, relative_humidity_pct: 50.0, wind_kmh: 10.0, precipitation_mm: 0.0,
+};
+let mut input = cffbps::fbp::FbpInput::new(2, 20260715);
+input.lat = 55.0;
+input.long = -115.0;
+input.elevation = 500.0;
+input.slope_pct = 0.0;
+input.aspect_deg = 0.0;
+input.ws = weather.wind_kmh;
+input.wd = 270.0;
+input.ffmc = cffwis::daily_ffmc(85.0, weather);
+input.bui = cffwis::daily_bui(35.0, 250.0);
+assert!(cffbps::fbp::run(&input).hros.is_finite());
+```
+
+Map independent observations across stations. For a time series, pass each updated moisture code into the next step.
+
+```rust
+use cffdrs_fire::cffwis::daily_dsr;
+let severities: Vec<_> = [1.0, 2.0].into_iter().map(daily_dsr).collect();
+assert!(severities[1] > severities[0]);
 ```
 
 ## One cell

@@ -1,6 +1,6 @@
 //! Fire behavior calculated from the other results: fire type, head fire intensity and the intensity class.
 
-use crate::fuel::FuelType;
+use super::fuel::FuelType;
 
 /// `calc_fire_intensity_class`.
 pub(crate) fn calc_fire_intensity_class(hfi: f64) -> f64 {

@@ -1,7 +1,7 @@
 //! Input normalization — `inputs._verify_inputs` plus `invert_wind_aspect`.
 
-use crate::fbp::FbpInput;
-use crate::field::Field;
+use super::fbp::FbpInput;
+use super::field::Field;
 
 /// The clamped / defaulted scalar inputs the rest of the chain reads.
 #[derive(Clone, Copy)]
@@ -107,9 +107,9 @@ pub(crate) fn normalize_input(field: Field, value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fbp::FbpInput;
+    use super::super::field::Field;
     use super::{invert_wind_aspect, normalize, normalize_input};
-    use crate::fbp::FbpInput;
-    use crate::field::Field;
 
     // ---- invert tests ----
     #[test]

@@ -2,8 +2,8 @@
 //! surface-to-ISI/RSI/BE chain (`slope_wind.py` and the facade's
 //! `calc_isi_rsi_be`).
 
-use crate::fuel::{FuelType, RosParams};
-use crate::normalize::Normalized;
+use super::fuel::{FuelType, RosParams};
+use super::normalize::Normalized;
 
 // Field names mirror the Python `calc_isz` outputs (`isz` included).
 #[allow(clippy::struct_field_names)]

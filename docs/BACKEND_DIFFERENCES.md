@@ -7,7 +7,15 @@ of known differences, so effort to close or accept them can be planned in one pl
 `docs/CODEBASE.md` ("Outputs and intentional differences") describes the output
 contract in prose; this register tracks each difference individually.
 
-## How differences are found
+## Fire Weather Index
+
+The ten FWI operations use `cffdrs.cffwis.python` as their reference. The native
+engine accepts ordinary numeric scalars, NumPy arrays and masked arrays. Custom
+ndarray arithmetic and user-modified Lawson tables require the Python engine.
+Select it with `cffdrs.set_backend('python')` or import `cffdrs.cffwis.python`
+directly. A native call encountering one of these customizations raises an error.
+
+## How FBP differences are found
 
 `tools/compare_backends.py` runs both backends on the same scenarios and tabulates,
 per output name, every difference of **value** (rtol 1e-9, NaN equal to NaN), **type**

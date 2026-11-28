@@ -36,7 +36,7 @@ The codebase is a genuine two-tier system, not just old-vs-new file age:
 |---|---|---|---|
 | Modern, strict-mypy-gated | `cffbps/python/equations/*`, `cffbps/common/constants.py`, `_typing.py` | Fully typed, `from __future__ import annotations`, reST docstrings | `TypeError`/`ValueError` only for structural problems; domain issues handled via masking/clipping/`np.errstate` |
 | Modern, typed but ungated | `cffbps/python/core.py`, `cffbps/common/inputs.py`, `cffbps/python/parallel.py` | Typed, excluded from strict mypy (dynamic dict access, masked-array narrowing fights numpy stubs) | Same masking-first philosophy as equations |
-| Legacy/untyped | `cffwis.py`, `diurnal_ffmc_lawson.py` | Bypasses `_typing.py` entirely | Manual `isinstance` checks repeated per parameter, per function |
+| FWI | `cffwis/_inputs.py`, `cffwis/python/`, `cffwis/rust/` | Scalar and masked-array input preparation | Shared validation for Python and Rust |
 
 ## Key files and responsibilities
 
@@ -135,14 +135,15 @@ heading/backing CFB then uses the completed directional ROS for regime selection
 is recalculated from the adjusted ROS for final downstream outputs. Consequently, C6
 backing CFB uses real BROS rather than reusing head-derived SROS.
 
-### `cffwis.py` (~1150 lines) — FWI System
+### `cffwis/` — FWI System
 Flat functions: `dailyFFMC`, `hourlyFFMC`, `dailyDMC`, `dailyDC`, `dailyISI`,
 `dailyBUI`, `dailyFWI`, `dailyDSR`, `startupDC`, `diurnalFFMC_lawson`. Only FFMC has
 a distinct hourly variant — ISI/FWI reuse one equation for both cadences depending
-on which inputs the caller passes. No shared typed helpers between functions; each
-repeats its own `isinstance` checks and NaN-mask rebuilding.
+on which inputs the caller passes. `auto.py` forwards calls to the current package engine. Both backends use `_inputs.py` for input validation, month lookup and missing observations. The native adapter passes columns to `cffdrs._rust.cffwis` for one whole scalar or array request.
 
-### `diurnal_ffmc_lawson.py` — Lawson diurnal FFMC
+### `cffwis/python/diurnal_ffmc_lawson.py` — Lawson diurnal FFMC
+
+The historical `cffdrs.diurnal_ffmc_lawson` path aliases this module.
 Static RH-class lookup tables (`L`, `M`, `H`, `MAIN`, `RHCLASS`), sourced from
 Lawson, Armitage & Hoskins (1996), FRDA Report 245, vectorized over
 `numpy`/masked arrays. Main entry: `hourly_ffmc_lawson_vectorized(...)`.
@@ -205,12 +206,12 @@ importing from here, and `cffwis`/`diurnal_ffmc_lawson` bypass it entirely.
 A Cargo workspace beside `src/`, with no root `Cargo.toml` (always pass
 `--manifest-path rust/Cargo.toml`):
 
-- `crates/cffdrs-fire` (0.4.1, MSRV 1.78, no runtime dependencies): the module map is in
+- `crates/cffdrs-fire` (0.5.0, MSRV 1.78, no runtime dependencies): the module map is in
   the crate docs (`src/lib.rs`): `fbp` (scalar `run()`), `field`/`stage`/`state` (76
   fields, 23 stages, one cell), `grid` (per-cell or constant inputs, any requested
   outputs, threads), `fbp_grid` (stages over whole grids with freeing) and one module
   per equation family mirroring `python/equations/`.
-- `crates/cffdrs-py` (0.3.1): PyO3 bindings that build as `cffdrs._rust`
+- `crates/cffdrs-py` (0.4.0): PyO3 bindings that build as `cffdrs._rust`
   (`run_fbp_grid` and the `FbpGrid` class); the Python wrapper is `cffbps/rust/core.py`.
 
 ## Data flow
@@ -524,7 +525,7 @@ These old paths are historical migration references, not current imports:
 
 There are no deep-import compatibility shims. The root FBP import now selects the
 backend once at initialization; explicit Python/Rust imports remain available.
-The distribution version is 0.3.1 (`cffdrs-py`); the core API version is 0.4.1. The pure Rust crate is named
+The distribution version is 0.4.0 (`cffdrs-py`) and the core API version is 0.5.0. The pure Rust crate is named
 `cffdrs-fire`, like the PyPI distribution (which is built from the `cffdrs-py` binding crate). Version 0.4.0 of the
 crate and 0.3.0 of the distribution are the breaking rename: the crate was `cffbps-rust` in the 0.2.0 release (and
 `cffdrs-core` before), it was first published to crates.io as 0.4.1 (`cargo add cffdrs-fire`), and the Python import and API are unchanged.
@@ -536,7 +537,9 @@ Rust does not implement per-instance table calibration, Python result attribute
 reads, canopy lookup override arguments, block processing or Python multiprocessing.
 Choose `backend='python'` for those operations. The automatic wrapper rejects
 unsupported operations without switching or replaying. Calibration table access
-before initialization pins Python. Canopy injection on Rust uses setters after
+before initialization pins Python under the implicit package default. With a package
+default explicitly set to Rust (including explicit auto resolving to Rust), the
+calibrated instance requires `initialize(..., backend='python')`. Canopy injection on Rust uses setters after
 its lookup stage; result reads use `getParams`.
 
 ### Upgrading PyroCell
@@ -569,8 +572,8 @@ golden rows (C-6, wind speed 20, wind direction 135 and 270) when it adopts this
 
 ## Versions, delivery and branch routing
 
-Maturin reads distribution 0.3.1 from `rust/crates/cffdrs-py/Cargo.toml`; the
-independent Rust core is 0.4.1. Release tag validation continues to read the
+Maturin reads distribution 0.4.0 from `rust/crates/cffdrs-py/Cargo.toml`; the
+independent Rust core is 0.5.0. Release tag validation continues to read the
 binding version. A manual `release.yml` run publishes to TestPyPI and a `v*` tag publishes to
 PyPI, both through Trusted Publishing. CI runs the Rust checks (`fmt`, `clippy`, docs, `cargo test -p cffdrs-fire`,
 MSRV) and the Python job (pytest, which covers both CPU backends, ruff, mypy and the function-order check); nothing

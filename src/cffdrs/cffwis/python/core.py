@@ -9,61 +9,7 @@ import warnings
 
 import numpy as np
 
-# Month dictionary for converting month names or zero-padded strings to integers
-month_dict = {
-    'January': 1,
-    'February': 2,
-    'March': 3,
-    'April': 4,
-    'May': 5,
-    'June': 6,
-    'July': 7,
-    'August': 8,
-    'September': 9,
-    'October': 10,
-    'November': 11,
-    'December': 12,
-    'Jan': 1,
-    'Feb': 2,
-    'Mar': 3,
-    'Apr': 4,
-    'Jun': 6,
-    'Jul': 7,
-    'Aug': 8,
-    'Sep': 9,
-    'Oct': 10,
-    'Nov': 11,
-    'Dec': 12,
-    '01': 1,
-    '02': 2,
-    '03': 3,
-    '04': 4,
-    '05': 5,
-    '06': 6,
-    '07': 7,
-    '08': 8,
-    '09': 9,
-    '10': 10,
-    '11': 11,
-    '12': 12
-}
-
-
-def _verify_valid_data(arrays, return_array: bool):
-    """
-    Verify that input masked arrays contain at least some valid data.
-
-    :param arrays: list of masked arrays to check
-    :param return_array: whether the caller expects an array return value
-    :return: True if data are valid, otherwise a NaN scalar or NaN array
-    """
-    if any(np.ma.getmaskarray(arr).all() for arr in arrays):
-        if return_array:
-            out_shape = np.broadcast(*[np.asarray(arr) for arr in arrays]).shape
-            return np.full(out_shape, np.nan, dtype=float)
-        return float('nan')
-
-    return True
+from .. import _inputs
 
 
 def dailyBUI(
@@ -76,33 +22,11 @@ def dailyBUI(
     :param dc: current DC value (unitless code)
     :return: current BUI value (unitless code)
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [dmc, dc]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify dmc
-    if not isinstance(dmc, (int, float, np.ndarray)):
-        raise TypeError('dmc must be either int, float or numpy ndarray data types')
-    elif isinstance(dmc, np.ndarray):
-        dmc = np.ma.array(dmc, mask=np.isnan(dmc))
-    else:
-        dmc = np.ma.array([dmc], mask=np.isnan([dmc]))
-
-    # Verify dc
-    if not isinstance(dc, (int, float, np.ndarray)):
-        raise TypeError('dc must be either int, float or numpy ndarray data types')
-    elif isinstance(dc, np.ndarray):
-        dc = np.ma.array(dc, mask=np.isnan(dc))
-    else:
-        dc = np.ma.array([dc], mask=np.isnan([dc]))
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([dmc, dc], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.daily_bui(dmc, dc)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    dmc, dc = inputs.values
 
     # ### RETURN FINAL BUI VALUE
     bui = np.ma.where(dmc == 0,
@@ -140,65 +64,12 @@ def dailyDC(
     :param lat_adjust: whether to apply latitude-based daylength adjustment (default is False)
     :return: the current DC value (unitless code)
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [dc0, temp, precip]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify dc0
-    if not isinstance(dc0, (int, float, np.ndarray)):
-        raise TypeError('dc0 must be either int, float or numpy ndarray data types')
-    elif isinstance(dc0, np.ndarray):
-        dc0 = np.ma.array(dc0, mask=np.isnan(dc0))
-    else:
-        dc0 = np.ma.array([dc0], mask=np.isnan([dc0]))
-
-    # Verify temp
-    if not isinstance(temp, (int, float, np.ndarray)):
-        raise TypeError('temp must be either int, float or numpy ndarray data types')
-    elif isinstance(temp, np.ndarray):
-        temp = np.ma.array(temp, mask=np.isnan(temp))
-    else:
-        temp = np.ma.array([temp], mask=np.isnan([temp]))
-
-    # Verify precip
-    if not isinstance(precip, (int, float, np.ndarray)):
-        raise TypeError('precip must be either int, float or numpy ndarray data types')
-    elif isinstance(precip, np.ndarray):
-        precip = np.ma.array(precip, mask=np.isnan(precip))
-    else:
-        precip = np.ma.array([precip], mask=np.isnan([precip]))
-
-    # Verify month
-    if not isinstance(month, (int, str)):
-        raise TypeError('month must be either int or string data types')
-    elif isinstance(month, int):
-        if not (1 <= month <= 12):
-            raise ValueError(f'month value is invalid: {month}')
-    else:
-        month = month_dict.get(month, None)
-        if month is None:
-            raise ValueError(f'month value is invalid: {month}')
-
-    # Verify lat
-    if not isinstance(lat, (int, float, np.ndarray)):
-        raise TypeError('lat must be either int, float or numpy ndarray data types')
-    elif isinstance(lat, np.ndarray):
-        lat = np.ma.array(lat, mask=np.isnan(lat))
-    else:
-        lat = np.ma.array([lat], mask=np.isnan([lat]))
-    lat = np.ma.clip(lat, -90, 90)  # Ensure lat is within valid range
-
-    # Verify lat_adjust
-    if not isinstance(lat_adjust, bool):
-        raise TypeError('lat_adjust must be a boolean value (True or False)')
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([dc0, temp, precip, lat], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.daily_dc(dc0, temp, precip, month, lat, lat_adjust)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    dc0, temp, precip, lat = inputs.values
+    month = inputs.options[0]
 
     # ### YESTERDAYS MOISTURE EQUIVALENT VALUE
     q0 = 800 / np.exp(dc0 / 400)
@@ -286,74 +157,12 @@ def dailyDMC(
     :param lat_adjust: whether to apply latitude-based daylength adjustment (default is False)
     :return: the current DMC value (unitless code)
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [dmc0, temp, rh, precip]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify dmc0
-    if not isinstance(dmc0, (int, float, np.ndarray)):
-        raise TypeError('dmc0 must be either int, float or numpy ndarray data types')
-    elif isinstance(dmc0, np.ndarray):
-        dmc0 = np.ma.array(dmc0, mask=np.isnan(dmc0))
-    else:
-        dmc0 = np.ma.array([dmc0], mask=np.isnan([dmc0]))
-
-    # Verify temp
-    if not isinstance(temp, (int, float, np.ndarray)):
-        raise TypeError('temp must be either int, float or numpy ndarray data types')
-    elif isinstance(temp, np.ndarray):
-        temp = np.ma.array(temp, mask=np.isnan(temp))
-    else:
-        temp = np.ma.array([temp], mask=np.isnan([temp]))
-    temp = np.ma.clip(temp, -1.1, None)  # Ensure temp >= -1.1C
-
-    # Verify rh
-    if not isinstance(rh, (int, float, np.ndarray)):
-        raise TypeError('rh must be either int, float or numpy ndarray data types')
-    elif isinstance(rh, np.ndarray):
-        rh = np.ma.array(rh, mask=np.isnan(rh))
-    else:
-        rh = np.ma.array([rh], mask=np.isnan([rh]))
-
-    # Verify precip
-    if not isinstance(precip, (int, float, np.ndarray)):
-        raise TypeError('precip must be either int, float or numpy ndarray data types')
-    elif isinstance(precip, np.ndarray):
-        precip = np.ma.array(precip, mask=np.isnan(precip))
-    else:
-        precip = np.ma.array([precip], mask=np.isnan([precip]))
-
-    # Verify month
-    if not isinstance(month, (int, str)):
-        raise TypeError('month must be either int or string data types')
-    elif isinstance(month, int):
-        if not (1 <= month <= 12):
-            raise ValueError(f'month value is invalid: {month}')
-    else:
-        month = month_dict.get(month, None)
-        if month is None:
-            raise ValueError(f'month value is invalid: {month}')
-
-    # Verify lat
-    if not isinstance(lat, (int, float, np.ndarray)):
-        raise TypeError('lat must be either int, float or numpy ndarray data types')
-    elif isinstance(lat, np.ndarray):
-        lat = np.ma.array(lat, mask=np.isnan(lat))
-    else:
-        lat = np.ma.array([lat], mask=np.isnan([lat]))
-    lat = np.ma.clip(lat, -90, 90)  # Ensure lat is within valid range
-
-    # Verify lat_adjust
-    if not isinstance(lat_adjust, bool):
-        raise TypeError('lat_adjust must be a boolean value (True or False)')
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([dmc0, temp, rh, precip, lat], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.daily_dmc(dmc0, temp, rh, precip, month, lat, lat_adjust)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    dmc0, temp, rh, precip, lat = inputs.values
+    month = inputs.options[0]
 
     with warnings.catch_warnings():
         warnings.filterwarnings('ignore', category=UserWarning)
@@ -446,25 +255,11 @@ def dailyDSR(fwi: int | float | np.ndarray) -> float | np.ndarray:
     :param fwi: current FWI value (unitless code)
     :return: current DSR value (unitless code)
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if isinstance(fwi, np.ndarray):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify fwi
-    if not isinstance(fwi, (int, float, np.ndarray)):
-        raise TypeError('fwi must be either int, float or numpy ndarray data types')
-    elif isinstance(fwi, np.ndarray):
-        fwi = np.ma.array(fwi, mask=np.isnan(fwi))
-    else:
-        fwi = np.ma.array([fwi], mask=np.isnan([fwi]))
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([fwi], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.daily_dsr(fwi)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    fwi, = inputs.values
 
     # ### RETURN DSR VALUE
     dsr = 0.0272 * fwi ** 1.77
@@ -494,57 +289,11 @@ def dailyFFMC(ffmc0: int | float | np.ndarray,
     :param precip: precipitation value (mm)
     :return: the daily FFMC value
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [ffmc0, temp, rh, wind, precip]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify ffmc0
-    if not isinstance(ffmc0, (int, float, np.ndarray)):
-        raise TypeError('ffmc0 must be either int, float or numpy ndarray data types')
-    elif isinstance(ffmc0, np.ndarray):
-        ffmc0 = np.ma.array(ffmc0, mask=np.isnan(ffmc0))
-    else:
-        ffmc0 = np.ma.array([ffmc0], mask=np.isnan([ffmc0]))
-
-    # Verify temp
-    if not isinstance(temp, (int, float, np.ndarray)):
-        raise TypeError('temp must be either int, float or numpy ndarray data types')
-    elif isinstance(temp, np.ndarray):
-        temp = np.ma.array(temp, mask=np.isnan(temp))
-    else:
-        temp = np.ma.array([temp], mask=np.isnan([temp]))
-
-    # Verify rh
-    if not isinstance(rh, (int, float, np.ndarray)):
-        raise TypeError('rh must be either int, float or numpy ndarray data types')
-    elif isinstance(rh, np.ndarray):
-        rh = np.ma.array(rh, mask=np.isnan(rh))
-    else:
-        rh = np.ma.array([rh], mask=np.isnan([rh]))
-
-    # Verify wind
-    if not isinstance(wind, (int, float, np.ndarray)):
-        raise TypeError('wind must be either int, float or numpy ndarray data types')
-    elif isinstance(wind, np.ndarray):
-        wind = np.ma.array(wind, mask=np.isnan(wind))
-    else:
-        wind = np.ma.array([wind], mask=np.isnan([wind]))
-
-    # Verify precip
-    if not isinstance(precip, (int, float, np.ndarray)):
-        raise TypeError('precip must be either int, float or numpy ndarray data types')
-    elif isinstance(precip, np.ndarray):
-        precip = np.ma.array(precip, mask=np.isnan(precip))
-    else:
-        precip = np.ma.array([precip], mask=np.isnan([precip]))
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([ffmc0, temp, rh, wind, precip], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.daily_ffmc(ffmc0, temp, rh, wind, precip)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    ffmc0, temp, rh, wind, precip = inputs.values
 
     # ### PREVIOUS HOURS ESTIMATED FINE FUEL MOISTURE CONTENT
     # FFMC coefficient
@@ -627,33 +376,11 @@ def dailyFWI(
     :param bui: the current BUI value (unitless code)
     :return: the current FWI value (unitless code)
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [isi, bui]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify isi
-    if not isinstance(isi, (int, float, np.ndarray)):
-        raise TypeError('isi must be either int, float or numpy ndarray data types')
-    elif isinstance(isi, np.ndarray):
-        isi = np.ma.array(isi, mask=np.isnan(isi))
-    else:
-        isi = np.ma.array([isi], mask=np.isnan([isi]))
-
-    # Verify bui
-    if not isinstance(bui, (int, float, np.ndarray)):
-        raise TypeError('bui must be either int, float or numpy ndarray data types')
-    elif isinstance(bui, np.ndarray):
-        bui = np.ma.array(bui, mask=np.isnan(bui))
-    else:
-        bui = np.ma.array([bui], mask=np.isnan([bui]))
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([isi, bui], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.daily_fwi(isi, bui)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    isi, bui = inputs.values
 
     # ### DUFF MOISTURE FUNCTION (fD)
     np.seterr(over='ignore')
@@ -698,37 +425,11 @@ def dailyISI(
     :param fbp_mod: use the CFFBPS modification for wind speeds > 40 km/h (default: False)
     :return: the current ISI value (unitless code)
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [wind, ffmc]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify wind
-    if not isinstance(wind, (int, float, np.ndarray)):
-        raise TypeError('wind must be either int, float or numpy ndarray data types')
-    elif isinstance(wind, np.ndarray):
-        wind = np.ma.array(wind, mask=np.isnan(wind))
-    else:
-        wind = np.ma.array([wind], mask=np.isnan([wind]))
-
-    # Verify ffmc
-    if not isinstance(ffmc, (int, float, np.ndarray)):
-        raise TypeError('ffmc must be either int, float or numpy ndarray data types')
-    elif isinstance(ffmc, np.ndarray):
-        ffmc = np.ma.array(ffmc, mask=np.isnan(ffmc))
-    else:
-        ffmc = np.ma.array([ffmc], mask=np.isnan([ffmc]))
-
-    # Verify fbp_mod
-    if not isinstance(fbp_mod, bool):
-        raise ValueError('fbp_mod must be True or False')
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([wind, ffmc], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.daily_isi(wind, ffmc, fbp_mod)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    wind, ffmc = inputs.values
 
     # ### CURRENT ESTIMATED FINE FUEL MOISTURE CONTENT
     m = 147.2 * (101 - ffmc) / (59.5 + ffmc)
@@ -782,31 +483,11 @@ def diurnalFFMC_lawson(
     """
     from .diurnal_ffmc_lawson import hourly_ffmc_lawson_vectorized
 
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [ffmc_1200, rh_1200]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    if not isinstance(ffmc_1200, (int, float, np.ndarray, np.ma.MaskedArray)):
-        raise TypeError('ffmc_1200 must be either int, float or numpy ndarray data types')
-    elif isinstance(ffmc_1200, (np.ndarray, np.ma.MaskedArray)):
-        ffmc_1200 = np.ma.array(ffmc_1200, mask=np.isnan(np.asarray(ffmc_1200, dtype=float)))
-    else:
-        ffmc_1200 = np.ma.array([ffmc_1200], mask=np.isnan([ffmc_1200]))
-
-    if not isinstance(rh_1200, (int, float, np.ndarray, np.ma.MaskedArray)):
-        raise TypeError('rh_1200 must be either int, float or numpy ndarray data types')
-    elif isinstance(rh_1200, (np.ndarray, np.ma.MaskedArray)):
-        rh_1200 = np.ma.array(rh_1200, mask=np.isnan(np.asarray(rh_1200, dtype=float)))
-    else:
-        rh_1200 = np.ma.array([rh_1200], mask=np.isnan([rh_1200]))
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([ffmc_1200, rh_1200], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.diurnal_ffmc_lawson(ffmc_1200, rh_1200, forecast_hour, forecast_minute)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    ffmc_1200, rh_1200 = inputs.values
 
     # Validate time: noon (12:00) to 11:59 the next day
     if not (0 <= forecast_hour <= 23):
@@ -849,57 +530,11 @@ def hourlyFFMC(
     :param use_precise_values: use higher precision for mo & Daily FFMC equations for drying/wetting moisture
     :return: the hourly FFMC value
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [ffmc0, temp, rh, wind, precip]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify ffmc0
-    if not isinstance(ffmc0, (int, float, np.ndarray)):
-        raise TypeError('ffmc0 must be either int, float or numpy ndarray data types')
-    elif isinstance(ffmc0, np.ndarray):
-        ffmc0 = np.ma.array(ffmc0, mask=np.isnan(ffmc0))
-    else:
-        ffmc0 = np.ma.array([ffmc0], mask=np.isnan([ffmc0]))
-
-    # Verify temp
-    if not isinstance(temp, (int, float, np.ndarray)):
-        raise TypeError('temp must be either int, float or numpy ndarray data types')
-    elif isinstance(temp, np.ndarray):
-        temp = np.ma.array(temp, mask=np.isnan(temp))
-    else:
-        temp = np.ma.array([temp], mask=np.isnan([temp]))
-
-    # Verify rh
-    if not isinstance(rh, (int, float, np.ndarray)):
-        raise TypeError('rh must be either int, float or numpy ndarray data types')
-    elif isinstance(rh, np.ndarray):
-        rh = np.ma.array(rh, mask=np.isnan(rh))
-    else:
-        rh = np.ma.array([rh], mask=np.isnan([rh]))
-
-    # Verify wind
-    if not isinstance(wind, (int, float, np.ndarray)):
-        raise TypeError('wind must be either int, float or numpy ndarray data types')
-    elif isinstance(wind, np.ndarray):
-        wind = np.ma.array(wind, mask=np.isnan(wind))
-    else:
-        wind = np.ma.array([wind], mask=np.isnan([wind]))
-
-    # Verify precip
-    if not isinstance(precip, (int, float, np.ndarray)):
-        raise TypeError('precip must be either int, float or numpy ndarray data types')
-    elif isinstance(precip, np.ndarray):
-        precip = np.ma.array(precip, mask=np.isnan(precip))
-    else:
-        precip = np.ma.array([precip], mask=np.isnan([precip]))
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([ffmc0, temp, rh, wind, precip], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.hourly_ffmc(ffmc0, temp, rh, wind, precip, time_step, use_precise_values)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    ffmc0, temp, rh, wind, precip = inputs.values
 
     # ### PREVIOUS HOURS ESTIMATED FINE FUEL MOISTURE CONTENT
     # FFMC coefficient
@@ -1010,81 +645,12 @@ def startupDC(
     :param lat_adjust: whether to apply latitude-based daylength adjustment (default is False)
     :return: startup DC value (unitless code)
     """
-    # ### CHECK FOR NUMPY ARRAYS IN INPUT PARAMETERS
-    if any(isinstance(data, np.ndarray) for data in [dc_stop, moist_stop, moist_start, precip_ow]):
-        return_array = True
-    else:
-        return_array = False
-
-    # ### CONVERT ALL INPUTS TO MASKED NUMPY ARRAYS
-    # Verify dc_stop
-    if not isinstance(dc_stop, (int, float, np.ndarray)):
-        raise TypeError('dc_stop must be either int, float or numpy ndarray data types')
-    elif isinstance(dc_stop, np.ndarray):
-        dc_stop = np.ma.array(dc_stop, mask=np.isnan(dc_stop))
-    else:
-        dc_stop = np.ma.array([dc_stop], mask=np.isnan([dc_stop]))
-
-    # Verify moist_stop
-    if not isinstance(moist_stop, (int, float, np.ndarray)):
-        raise TypeError('moist_stop must be either int, float or numpy ndarray data types')
-    elif isinstance(moist_stop, np.ndarray):
-        moist_stop = np.ma.array(moist_stop, mask=np.isnan(moist_stop))
-    else:
-        moist_stop = np.ma.array([moist_stop], mask=np.isnan([moist_stop]))
-
-    # Verify moist_start
-    if not isinstance(moist_start, (int, float, np.ndarray)):
-        raise TypeError('moist_start must be either int, float or numpy ndarray data types')
-    elif isinstance(moist_start, np.ndarray):
-        moist_start = np.ma.array(moist_start, mask=np.isnan(moist_start))
-    else:
-        moist_start = np.ma.array([moist_start], mask=np.isnan([moist_start]))
-
-    # Verify precip_ow
-    if not isinstance(precip_ow, (int, float, np.ndarray)):
-        raise TypeError('p_ow must be either int, float or numpy ndarray data types')
-    elif isinstance(precip_ow, np.ndarray):
-        precip_ow = np.ma.array(precip_ow, mask=np.isnan(precip_ow))
-    else:
-        precip_ow = np.ma.array([precip_ow], mask=np.isnan([precip_ow]))
-
-    # Verify temp
-    if not isinstance(temp, (int, float, np.ndarray)):
-        raise TypeError('temp must be either int, float or numpy ndarray data types')
-    elif isinstance(temp, np.ndarray):
-        temp = np.ma.array(temp, mask=np.isnan(temp))
-    else:
-        temp = np.ma.array([temp], mask=np.isnan([temp]))
-
-    # Verify month
-    if not isinstance(month, (int, str)):
-        raise TypeError('month must be either int or string data types')
-    elif isinstance(month, int):
-        if not (1 <= month <= 12):
-            raise ValueError(f'month value is invalid: {month}')
-    else:
-        month = month_dict.get(month, None)
-        if month is None:
-            raise ValueError(f'month value is invalid: {month}')
-
-    # Verify lat
-    if not isinstance(lat, (int, float, np.ndarray)):
-        raise TypeError('lat must be either int, float or numpy ndarray data types')
-    elif isinstance(lat, np.ndarray):
-        lat = np.ma.array(lat, mask=np.isnan(lat))
-    else:
-        lat = np.ma.array([lat], mask=np.isnan([lat]))
-    lat = np.ma.clip(lat, -90, 90)  # Ensure lat is within valid range
-
-    # Verify lat_adjust
-    if not isinstance(lat_adjust, bool):
-        raise TypeError('lat_adjust must be a boolean value (True or False)')
-
-    # If any input dataset is entirely NaN, return NaN in the expected output format
-    verification_result = _verify_valid_data([dc_stop, moist_stop, moist_start, precip_ow, temp, lat], return_array)
-    if verification_result is not True:
-        return verification_result
+    inputs = _inputs.startup_dc(dc_stop, moist_stop, moist_start, precip_ow, temp, month, lat, lat_adjust)
+    if inputs.missing is not None:
+        return inputs.missing
+    return_array = inputs.return_array
+    dc_stop, moist_stop, moist_start, precip_ow, temp, lat = inputs.values
+    month = inputs.options[0]
 
     # ### DRYING PHASE
     # Day length factor for DC Calculations (per CFS cffdrs_r/cffwis module)
