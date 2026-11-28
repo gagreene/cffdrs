@@ -106,6 +106,8 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    // ---- helpers ----
+
     fn compare<const C: usize>(name: &str, table: &[[f64; C]], reference: &Value) {
         let rows = reference[name].as_array().unwrap();
         assert_eq!(rows.len(), table.len(), "{name} rows");

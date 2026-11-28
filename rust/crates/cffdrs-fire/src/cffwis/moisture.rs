@@ -133,10 +133,11 @@ pub fn startup_dc(input: StartupDcInput, day_length: DayLength) -> f64 {
     }
     let recharge = if input.spring_moisture_pct < input.fall_moisture_pct {
         0.
-    } else if input.fall_moisture_pct == 0. {
-        return f64::NAN;
     } else {
-        (input.spring_moisture_pct - input.fall_moisture_pct) / input.fall_moisture_pct
+        masked_divide(
+            input.spring_moisture_pct - input.fall_moisture_pct,
+            input.fall_moisture_pct,
+        )
     };
     startup_dc_with_recharge(
         -input.fall_dc,

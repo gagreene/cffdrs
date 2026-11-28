@@ -172,6 +172,8 @@
 {"id":"startupDC-masked-intermediate-1","function":"startupDC","args":["41114b7c00000000","4034000000000000","4024000000000000","4059000000000000","4034000000000000",7,"4048800000000000",false],"expected":"7ff8000000000000"},
 {"id":"startupDC-masked-intermediate-2","function":"startupDC","args":["4111558000000000","4034000000000000","4024000000000000","4059000000000000","4034000000000000",7,"4048800000000000",false],"expected":"7ff8000000000000"},
 {"id":"startupDC-masked-intermediate-3","function":"startupDC","args":["411220a000000000","4034000000000000","4024000000000000","4059000000000000","4034000000000000",7,"4048800000000000",false],"expected":"7ff8000000000000"},
+{"id":"startupDC-masked-intermediate-4","function":"startupDC","args":["4059000000000000","000730d67819e8d2","3ff0000000000000","0000000000000000","4034000000000000",7,"4048800000000000",false],"expected":"7ff8000000000000"},
+{"id":"startupDC-masked-intermediate-5","function":"startupDC","args":["4059000000000000","0041fa182c40c60d","4026000000000000","0031fa182c40c60d","4034000000000000",7,"4048800000000000",false],"expected":"7ff8000000000000"},
 {"id":"dailyBUI-[0.0, 0.0]","function":"dailyBUI","args":["0000000000000000","0000000000000000"],"expected":"0000000000000000"},
 {"id":"dailyBUI-[39.99999999999999, 100.0]","function":"dailyBUI","args":["4043ffffffffffff","4059000000000000"],"expected":"4043ffffffffffff"},
 {"id":"dailyBUI-[40.0, 100.0]","function":"dailyBUI","args":["4044000000000000","4059000000000000"],"expected":"4044000000000000"},

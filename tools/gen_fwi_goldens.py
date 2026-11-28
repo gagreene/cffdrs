@@ -70,7 +70,11 @@ def _targeted_cases():
         'dailyFWI': [[-5., -math.inf]],
         'dailyISI': [[20., ffmc, False] for ffmc in [-1e308, 1e308]],
         'hourlyFFMC': [[85., 20., 50., 10., 1e-320, 1., mode] for mode in [False, True]],
-        'startupDC': [[dc, 20., 10., 100., 20., 7, 49., False] for dc in [283350., 283359., 284000., 297000.]],
+        'startupDC': [
+            *([dc, 20., 10., 100., 20., 7, 49., False] for dc in [283350., 283359., 284000., 297000.]),
+            [100., 1e-308, 1., 0., 20., 7, 49., False],
+            [100., 2e-307, 11., 1e-307, 20., 7, 49., False],
+        ],
     }
     for name, inputs in regressions.items():
         for i, args in enumerate(inputs):
