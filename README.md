@@ -65,11 +65,12 @@ The repository is a mixed Python/Rust project. Python package sources live under
 `src/cffdrs`; the top-level `rust/` directory is a Cargo workspace containing:
 
 - `cffdrs-fire`: dependency-free Rust `cffbps` and `cffwis` modules.
-- `cffdrs-py`: thin PyO3 bindings that install as `cffdrs._rust` in the same
-  `cffdrs` wheel as the Python package.
+- `cffdrs-py`: the PyO3 binding crate that builds `cffdrs._rust` for the
+  `cffdrs-fire` Python wheel.
 
 The Python implementation is the behavioral reference. The Python distribution
-(`cffdrs-py`) is **0.4.0**. The independent `cffdrs-fire` core is **0.5.0**.
+`cffdrs-fire` is **0.4.0** and imports as `cffdrs`. The independent
+`cffdrs-fire` Rust core is **0.5.0**.
 `cffdrs._rust.FbpGrid` is a low-level stateful grid in a private extension module;
 normal Python callers use `FBP`, which prepares inputs and exports reference-compatible
 results. Keeping `rust/` beside `src/` separates the Cargo workspace from Python imports.

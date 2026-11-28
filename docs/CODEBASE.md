@@ -31,10 +31,11 @@ backends raises `ImportError` and preserves the previous selection.
 - **`cffdrs.cffwis`** (FWI) exposes ten functions that use the package engine
   for each call. The `python` and `rust` modules expose the same functions
   through an explicit backend. Callers supply FFMC and BUI to FBP.
-- **`cffdrs.diurnal_ffmc_lawson`** — a separate hourly-FFMC algorithm (table
-  interpolation from a daily 1200 FFMC), wrapped by `cffwis.diurnalFFMC_lawson()`.
-  Unrelated to `cffwis.hourlyFFMC()` (Van Wagner/Alexander recursive model) — two
-  independent hourly-FFMC methods coexist.
+- **`cffwis.diurnalFFMC_lawson()`** interpolates from the daily FFMC using the
+  selected backend. Its NumPy implementation uses the table module also
+  available as `cffdrs.diurnal_ffmc_lawson`. The Rust backend interpolates in
+  the native core. `cffwis.hourlyFFMC()` instead uses the Van Wagner and
+  Alexander recursive model.
 
 The codebase is a genuine two-tier system, not just old-vs-new file age:
 
@@ -530,7 +531,8 @@ These old paths are historical migration references, not current imports:
 | Rust package `cffdrs-core`, module `cffdrs_core` | package `cffdrs-fire`, module `cffdrs_fire` |
 
 The former Python FBP paths in this table were removed in 0.2.0.
-The distribution version is 0.4.0 (`cffdrs-py`) and the core API version is 0.5.0. The pure Rust crate is named
+The Python distribution `cffdrs-fire` is version 0.4.0, supplied by the `cffdrs-py` binding crate.
+The core API version is 0.5.0. The pure Rust crate is named
 `cffdrs-fire`, like the PyPI distribution (which is built from the `cffdrs-py` binding crate). Version 0.4.0 of the
 crate and 0.3.0 of the distribution are the breaking rename: the crate was `cffbps-rust` in the 0.2.0 release (and
 `cffdrs-core` before), it was first published to crates.io as 0.4.1 (`cargo add cffdrs-fire`), and the Python import and API are unchanged.
@@ -538,10 +540,13 @@ crate and 0.3.0 of the distribution are the breaking rename: the crate was `cffb
 per-cell d0/dj/fmc overrides. Its fuel field remains a code slice. Consumers of the
 old scalar/slice struct shape must adapt; `run_grid_fields` can select arbitrary fields.
 
-Rust does not implement per-instance table calibration, Python result attribute
-reads, canopy lookup override arguments, block processing or Python multiprocessing.
-Choose `backend='python'` for those operations. The automatic wrapper rejects
-unsupported operations without switching or replaying. Calibration table access
+Choose `backend='python'` on the FBP instance for table calibration, Python
+result attributes, canopy lookup overrides, or block processing. The automatic
+wrapper rejects unsupported operations without switching or replaying.
+For Python multiprocessing, import `fbpMultiprocessArray` from
+`cffdrs.cffbps.python` or select `cffdrs.set_backend('python')`. With the
+implicit package default, the public helper continues to use Python workers.
+Calibration table access
 before initialization pins Python under the implicit package default. With a package
 default explicitly set to Rust (including explicit auto resolving to Rust), the
 calibrated instance requires `initialize(..., backend='python')`. Canopy injection on Rust uses setters after

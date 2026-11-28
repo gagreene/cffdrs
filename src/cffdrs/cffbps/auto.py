@@ -1,6 +1,6 @@
 ﻿"""Choose the FBP backend once, when an instance is initialized.
 
-The package default uses Rust when both native FBP and FWI are available.
+Automatic package selection uses Rust when both native FBP and FWI are available.
 Otherwise the package uses Python. An explicit FBP override selects one instance.
 Explicit Python never imports Rust. Threads apply only to Rust and are ignored by
 Python. Rust float results agree with Python to rtol 1e-9, and integer results
