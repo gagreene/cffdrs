@@ -181,7 +181,10 @@ def _strict_errors():
     # issue the warning so filters by message, module and category still apply.
     return "warn" in modes and (
         warnings.defaultaction == "error"
-        or any(action == "error" and issubclass(RuntimeWarning, category) for action, _, category, _, _ in warnings.filters)
+        or any(
+            action == "error" and issubclass(RuntimeWarning, category)
+            for action, _, category, _, _ in warnings.filters
+        )
     )
 
 
@@ -313,4 +316,12 @@ def startupDC(
         temp: int | float | np.ndarray,
         month: int | str,
         lat: int | float | np.ndarray = 49.0,
-        lat_a
+        lat_adjust: bool = False
+) -> float | np.ndarray:
+    inputs = _inputs.startup_dc(dc_stop, moist_stop, moist_start, precip_ow, temp, month, lat, lat_adjust)
+    return _calculate("startup_dc", inputs)
+
+try:
+    _native = require_native(import_module("cffdrs._rust"))
+except (ImportError, OSError) as error:
+    raise ImportError(f"Rust FWI requires the cffdrs-fire extension: {error}") from error
