@@ -1,6 +1,7 @@
 ﻿"""Choose the FBP backend once, when an instance is initialized.
 
-Rust is preferred when its extension imports; otherwise auto silently uses Python.
+The package default uses Rust when both native FBP and FWI are available.
+Otherwise the package uses Python. An explicit FBP override selects one instance.
 Explicit Python never imports Rust. Threads apply only to Rust and are ignored by
 Python. Rust float results agree with Python to rtol 1e-9, and integer results
 agree exactly, including the documented conditional missing-value exports.
@@ -54,8 +55,9 @@ class AutoFBP:
     """Forward operations to the backend selected at the first initialize.
 
     Reading or assigning a Python calibration table before initialize pins the
-    instance to Python, preserving its mutable tables. After initialize the
-    backend never changes, including on repeated initialize calls. A conflicting
+    instance to Python under implicit auto. With an explicitly selected Rust
+    package engine, initialize a calibrated instance with backend='python'.
+    The selected backend persists across repeated initialize calls. A conflicting
     explicit backend request raises ValueError. Unsupported Rust operations fail
     with advice to create an instance using backend='python'; there is no replay
     or computation fallback.

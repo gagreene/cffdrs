@@ -1,9 +1,10 @@
 # Known differences between the Python and Rust backends
 
-The Python backend (`cffdrs.cffbps.python`) is the reference. The Rust backend
-(`cffdrs.cffbps.rust`, and `cffdrs.cffbps.FBP` when the extension is installed) must
-agree with it, except where this register says otherwise. This file is the single list
-of known differences, so effort to close or accept them can be planned in one place.
+The Python backend (`cffdrs.cffbps.python`) is the reference for FBP. This
+register lists known differences for the explicit Rust backend and for
+`cffdrs.cffbps.FBP` instances initialized with Rust. The shared automatic
+package engine requires both native FBP and FWI. An explicit FBP instance
+override can use the native FBP bindings independently.
 `docs/CODEBASE.md` ("Outputs and intentional differences") describes the output
 contract in prose; this register tracks each difference individually.
 
@@ -11,7 +12,8 @@ contract in prose; this register tracks each difference individually.
 
 The ten FWI operations use `cffdrs.cffwis.python` as their reference. The native
 engine accepts ordinary numeric scalars, NumPy arrays and masked arrays. Custom
-ndarray arithmetic and user-modified Lawson tables require the Python engine.
+ndarray arithmetic, unsupported numeric dtypes, and user-modified Lawson tables
+require the Python engine.
 Select it with `cffdrs.set_backend('python')` or import `cffdrs.cffwis.python`
 directly. A native call encountering one of these customizations raises an error.
 

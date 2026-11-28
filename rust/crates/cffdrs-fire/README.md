@@ -1,13 +1,18 @@
 # cffdrs-fire
 
-Pure-Rust implementation of the **Fire Behaviour Prediction (FBP) system** of the Canadian Forest Fire Danger
-Rating System (CFFDRS): a scalar core for one cell, a grid pass, and the 23 pipeline stages that can be run one at a
-time over a whole grid. It has no dependencies and forbids `unsafe` code. The minimum supported Rust version is 1.78.
+Pure-Rust implementation of the Canadian Forest Fire Danger Rating System
+(CFFDRS) **Fire Behaviour Prediction (FBP)** and **Fire Weather Index (FWI)**
+systems. The `cffbps` module provides single-cell, grid, and staged FBP calculations.
+The `cffwis` module provides scalar FWI calculations. The crate has no runtime
+dependencies, forbids `unsafe` code, and supports Rust 1.78 and later.
 
 It mirrors the Python package [`cffdrs-fire`](https://pypi.org/project/cffdrs-fire/) function by function (that
 package is the reference and bundles this crate as its optional Rust backend) and is validated against the same
-golden fixtures. Floating-point results agree with the Python reference to a relative tolerance of 1e-9, and integer
-results agree exactly. The `cffwis` module computes daily FWI, recursive hourly FFMC, Lawson interpolation, and spring startup DC.
+golden fixtures. The FWI calculations cover daily indices, recursive hourly FFMC,
+Lawson interpolation, and spring startup DC. The scalar FWI parity tests use a
+relative tolerance of 1e-9 and an absolute tolerance of 1e-10 for finite results.
+Version 0.5.0 adds the two Rust
+namespaces. Earlier FBP imports such as `cffdrs_fire::fbp` remain available.
 
 ```toml
 [dependencies]
