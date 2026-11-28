@@ -31,20 +31,19 @@ pub enum Month {
 impl TryFrom<u8> for Month {
     type Error = InputError;
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        use Month::*;
         match value {
-            1 => Ok(January),
-            2 => Ok(February),
-            3 => Ok(March),
-            4 => Ok(April),
-            5 => Ok(May),
-            6 => Ok(June),
-            7 => Ok(July),
-            8 => Ok(August),
-            9 => Ok(September),
-            10 => Ok(October),
-            11 => Ok(November),
-            12 => Ok(December),
+            1 => Ok(Self::January),
+            2 => Ok(Self::February),
+            3 => Ok(Self::March),
+            4 => Ok(Self::April),
+            5 => Ok(Self::May),
+            6 => Ok(Self::June),
+            7 => Ok(Self::July),
+            8 => Ok(Self::August),
+            9 => Ok(Self::September),
+            10 => Ok(Self::October),
+            11 => Ok(Self::November),
+            12 => Ok(Self::December),
             other => Err(InputError::MonthOutOfRange(other)),
         }
     }
@@ -107,6 +106,7 @@ impl DayLength {
     }
 
     /// Canadian standard factors for the given month at 49 degrees north.
+    #[must_use]
     pub fn new(month: Month) -> Self {
         Self {
             month,

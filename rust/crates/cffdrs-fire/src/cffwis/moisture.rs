@@ -1,4 +1,4 @@
-use super::DayLength;
+use super::{masked_divide, DayLength};
 
 /// End-of-season and spring measurements for overwinter Drought Code.
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +16,7 @@ pub struct StartupDcInput {
 }
 
 /// Daily Drought Code using noon temperature and 24-hour precipitation.
+#[must_use]
 pub fn daily_dc(
     previous_dc: f64,
     temperature_c: f64,
@@ -30,8 +31,11 @@ pub fn daily_dc(
             return f64::NAN;
         }
         let rain = 0.83 * precipitation_mm - 1.27;
-        let water = 800. / (previous_dc / 400.).exp() + 3.937 * rain;
-        400. * (800. / water).ln()
+        let water = masked_divide(800., (previous_dc / 400.).exp()) + 3.937 * rain;
+        if !water.is_finite() {
+            return f64::NAN;
+        }
+        400. * masked_divide(800., water).ln()
     } else {
         previous_dc
     };
@@ -39,12 +43,65 @@ pub fn daily_dc(
 }
 
 /// Daily Duff Moisture Code using noon weather and 24-hour precipitation.
+#[must_use]
 pub fn daily_dmc(
     previous_dmc: f64,
     temperature_c: f64,
     relative_humidity_pct: f64,
     precipitation_mm: f64,
     day_length: DayLength,
+) -> f64 {
+    daily_dmc_with_log(
+        previous_dmc,
+        temperature_c,
+        relative_humidity_pct,
+        precipitation_mm,
+        day_length,
+        previous_dmc.ln(),
+    )
+}
+
+/// Daily DMC with the logarithm evaluated at the previous DMC grid's precision.
+#[doc(hidden)]
+#[must_use]
+pub fn daily_dmc_with_log(
+    previous_dmc: f64,
+    temperature_c: f64,
+    relative_humidity_pct: f64,
+    precipitation_mm: f64,
+    day_length: DayLength,
+    log_dmc: f64,
+) -> f64 {
+    let previous_moisture = 20. + masked_divide(280., (0.023 * previous_dmc).exp());
+    let wetting_coefficient = if previous_dmc <= 33. {
+        masked_divide(100., 0.5 + 0.3 * previous_dmc)
+    } else if previous_dmc <= 65. {
+        14. - 1.3 * log_dmc
+    } else {
+        6.2 * log_dmc - 17.2
+    };
+    daily_dmc_with_rain_terms(
+        previous_dmc,
+        temperature_c,
+        relative_humidity_pct,
+        precipitation_mm,
+        day_length,
+        previous_moisture,
+        wetting_coefficient,
+    )
+}
+
+/// Daily DMC with dtype-aware previous moisture and wetting coefficient.
+#[doc(hidden)]
+#[must_use]
+pub fn daily_dmc_with_rain_terms(
+    previous_dmc: f64,
+    temperature_c: f64,
+    relative_humidity_pct: f64,
+    precipitation_mm: f64,
+    day_length: DayLength,
+    previous_moisture: f64,
+    dmc_wetting_coefficient: f64,
 ) -> f64 {
     if precipitation_mm.is_nan() || day_length.latitude_deg.is_nan() {
         return f64::NAN;
@@ -55,16 +112,12 @@ pub fn daily_dmc(
         * day_length.dmc_factor()
         * 1e-4;
     let base = if precipitation_mm > 1.5 {
-        let b = if previous_dmc <= 33. {
-            100. / (0.5 + 0.3 * previous_dmc)
-        } else if previous_dmc <= 65. {
-            14. - 1.3 * previous_dmc.ln()
-        } else {
-            6.2 * previous_dmc.ln() - 17.2
-        };
+        if !previous_dmc.is_finite() {
+            return f64::NAN;
+        }
         let rain = 0.92 * precipitation_mm - 1.27;
         let moisture =
-            20. + 280. / (0.023 * previous_dmc).exp() + 1000. * rain / (48.77 + b * rain);
+            previous_moisture + masked_divide(1000. * rain, 48.77 + dmc_wetting_coefficient * rain);
         244.72 - 43.43 * (moisture.clamp(0., f64::INFINITY) - 20.).ln()
     } else {
         previous_dmc
@@ -73,6 +126,7 @@ pub fn daily_dmc(
 }
 
 /// Spring Drought Code from fall storage and effective overwinter recharge.
+#[must_use]
 pub fn startup_dc(input: StartupDcInput, day_length: DayLength) -> f64 {
     if day_length.latitude_deg.is_nan() || !input.fall_dc.is_finite() {
         return f64::NAN;
@@ -84,12 +138,33 @@ pub fn startup_dc(input: StartupDcInput, day_length: DayLength) -> f64 {
     } else {
         (input.spring_moisture_pct - input.fall_moisture_pct) / input.fall_moisture_pct
     };
-    let water = 800. * (-input.fall_dc / 400.).exp()
-        + recharge * (3.937 * input.overwinter_precipitation_mm);
+    startup_dc_with_recharge(
+        -input.fall_dc,
+        recharge,
+        input.overwinter_precipitation_mm,
+        input.temperature_c,
+        day_length,
+    )
+}
+
+/// Spring DC after dtype-aware negation and moisture-fraction arithmetic.
+#[doc(hidden)]
+#[must_use]
+pub fn startup_dc_with_recharge(
+    negative_fall_dc: f64,
+    recharge: f64,
+    precipitation_mm: f64,
+    temperature_c: f64,
+    day_length: DayLength,
+) -> f64 {
+    if day_length.latitude_deg.is_nan() || !negative_fall_dc.is_finite() {
+        return f64::NAN;
+    }
+    let water = 800. * (negative_fall_dc / 400.).exp() + recharge * (3.937 * precipitation_mm);
     if !water.is_finite() || water <= 0. {
         return f64::NAN;
     }
-    (400. * (800. / water).ln()
-        + 0.5 * (0.36 * (input.temperature_c + 2.8) + day_length.dc_factor()))
+    (400. * masked_divide(800., water).ln()
+        + 0.5 * (0.36 * (temperature_c + 2.8) + day_length.dc_factor()))
     .clamp(0., f64::INFINITY)
 }

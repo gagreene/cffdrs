@@ -10,6 +10,9 @@ pub struct LawsonTime {
 
 impl LawsonTime {
     /// Validate a 24-hour local standard clock reading.
+    ///
+    /// # Errors
+    /// Returns an error for hours above 23 or minutes above 59.
     pub fn new(hour: u8, minute: u8) -> Result<Self, InputError> {
         if hour >= 24 {
             return Err(InputError::InvalidLawsonHour(hour));
@@ -33,6 +36,7 @@ fn interpolate<const C: usize>(table: &[[f64; C]], row: usize, ffmc: f64, time: 
 }
 
 /// Lawson interpolation of daily FFMC (from noon weather, representing 16:00 LST).
+#[must_use]
 pub fn diurnal_ffmc_lawson(daily_ffmc: f64, noon_rh_pct: f64, time: LawsonTime) -> f64 {
     if daily_ffmc.is_nan() || noon_rh_pct.is_nan() {
         return f64::NAN;

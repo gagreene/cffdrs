@@ -1,10 +1,16 @@
 use cffdrs_fire::{cffbps, fbp, fbp_grid, field, fuel, grid, percentile, stage, state};
 
+// ---- helpers ----
+
+trait SameType {}
+impl<T> SameType for (T, T) {}
+fn assert_same_type(_: impl SameType) {}
+
 // ---- Public FBP imports ----
 
 #[test]
 fn canonical_and_legacy_fbp_imports_share_types_and_outputs() {
-    let mut input = cffbps::fbp::FbpInput::new(1, 20260715);
+    let mut input = cffbps::fbp::FbpInput::new(1, 20_260_715);
     input.ffmc = 85.0;
     let legacy_input: fbp::FbpInput = input.clone();
 
@@ -28,10 +34,6 @@ fn remaining_legacy_modules_share_public_definitions() {
     let _: Option<grid::GridInput<'_>> = None::<cffbps::grid::GridInput<'_>>;
     let _: stage::Stage = cffbps::stage::Stage::InvertWindAspect;
     let _: Option<state::CellState> = None::<cffbps::state::CellState>;
-
-    trait SameType {}
-    impl<T> SameType for (T, T) {}
-    fn assert_same_type(_: impl SameType) {}
 
     assert_same_type((
         cffbps::percentile::percentile_ros,

@@ -4,6 +4,13 @@ use serde_json::Value;
 const SCALAR: &str =
     include_str!("../../../../tests/cffwis/data/golden_outputs/rust_fwi_scalar.json");
 
+const FFMC: &[&str] = &["dailyFFMC", "hourlyFFMC"];
+const INDICES: &[&str] = &["dailyBUI", "dailyDSR", "dailyFWI", "dailyISI"];
+const LAWSON: &[&str] = &["diurnalFFMC_lawson"];
+const MOISTURE: &[&str] = &["dailyDC", "dailyDMC", "startupDC"];
+
+// ---- helpers ----
+
 fn check(row: &Value, previous: Option<f64>) -> f64 {
     let args = &row["args"];
     let float = |i: usize| decode(&args[i]);
@@ -120,12 +127,13 @@ fn group(names: &[&str]) {
 #[test]
 #[ignore = "requires a local 10,000-case Python oracle"]
 fn differential() {
-    let path = std::env::var_os("CFFDRS_FWI_ORACLE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
+    let path = std::env::var_os("CFFDRS_FWI_ORACLE").map_or_else(
+        || {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../target/cffwis-python-reference-20261128.json")
-        });
+        },
+        std::path::PathBuf::from,
+    );
     let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(fixture["cases"].as_array().unwrap().len() >= 10000);
     for row in fixture["cases"].as_array().unwrap() {
@@ -135,12 +143,31 @@ fn differential() {
 
 #[test]
 fn ffmc() {
-    group(&["dailyFFMC", "hourlyFFMC"]);
+    group(FFMC);
+}
+
+#[test]
+fn fixture_ids_and_groups() {
+    let fixture: Value = serde_json::from_str(SCALAR).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for row in fixture["cases"].as_array().unwrap() {
+        let id = row["id"].as_str().unwrap();
+        let function = row["function"].as_str().unwrap();
+        assert!(ids.insert(id), "duplicate fixture ID {id}");
+        assert_eq!(
+            [FFMC, INDICES, LAWSON, MOISTURE]
+                .iter()
+                .filter(|group| group.contains(&function))
+                .count(),
+            1,
+            "fixture {id} must belong to exactly one test group"
+        );
+    }
 }
 
 #[test]
 fn indices() {
-    group(&["dailyBUI", "dailyDSR", "dailyFWI", "dailyISI"]);
+    group(INDICES);
     assert_eq!(daily_bui(0., 0.), 0.);
     assert_eq!(daily_dsr(0.), 0.);
     assert_eq!(daily_fwi(5., 0.), 1.);
@@ -157,7 +184,7 @@ fn indices() {
 
 #[test]
 fn lawson() {
-    group(&["diurnalFFMC_lawson"]);
+    group(LAWSON);
     assert_eq!(
         LawsonTime::new(24, 0).unwrap_err(),
         InputError::InvalidLawsonHour(24)
@@ -176,7 +203,7 @@ fn lawson() {
 
 #[test]
 fn moisture() {
-    group(&["dailyDC", "dailyDMC", "startupDC"]);
+    group(MOISTURE);
     for month in [0, 13] {
         assert_eq!(
             Month::try_from(month).unwrap_err(),

@@ -1,3 +1,5 @@
+use super::{masked_divide, masked_power};
+
 /// Wind response for the Initial Spread Index.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IsiWind {
@@ -8,6 +10,7 @@ pub enum IsiWind {
 }
 
 /// Buildup Index from the Duff Moisture Code and Drought Code.
+#[must_use]
 pub fn daily_bui(dmc: f64, dc: f64) -> f64 {
     if dc.is_nan() || dmc.is_nan() {
         return f64::NAN;
@@ -20,14 +23,15 @@ pub fn daily_bui(dmc: f64, dc: f64) -> f64 {
         return f64::NAN;
     }
     let bui = if dmc <= 0.4 * dc {
-        0.8 * dmc * dc / sum
+        masked_divide(0.8 * dmc * dc, sum)
     } else {
-        dmc - (1. - 0.8 * dc / sum) * (0.92 + (0.0114 * dmc).powf(1.7))
+        dmc - (1. - masked_divide(0.8 * dc, sum)) * (0.92 + masked_power(0.0114 * dmc, 1.7))
     };
     bui.clamp(0., f64::INFINITY)
 }
 
 /// Daily Severity Rating from the Fire Weather Index.
+#[must_use]
 pub fn daily_dsr(fwi: f64) -> f64 {
     let power = fwi.powf(1.77);
     if power.is_finite() {
@@ -38,9 +42,10 @@ pub fn daily_dsr(fwi: f64) -> f64 {
 }
 
 /// Fire Weather Index from the Initial Spread Index and Buildup Index.
+#[must_use]
 pub fn daily_fwi(isi: f64, bui: f64) -> f64 {
     let fuel = if bui <= 80. {
-        0.626 * bui.powf(0.809) + 2.
+        0.626 * masked_power(bui, 0.809) + 2.
     } else {
         1000. / (25. + 108.64 * (-0.023 * bui).exp())
     };
@@ -56,13 +61,22 @@ pub fn daily_fwi(isi: f64, bui: f64) -> f64 {
 }
 
 /// Initial Spread Index from wind speed (km/h) and Fine Fuel Moisture Code.
+#[must_use]
 pub fn daily_isi(wind_kmh: f64, ffmc: f64, wind: IsiWind) -> f64 {
-    let m = 147.2 * (101. - ffmc) / (59.5 + ffmc);
+    let m = masked_divide(147.2 * (101. - ffmc), 59.5 + ffmc);
     let fw = if wind == IsiWind::FbpModified && wind_kmh > 40. {
         12. * (1. - (-0.0818 * (wind_kmh - 28.)).exp())
     } else {
         (0.05039 * wind_kmh).exp()
     };
-    let fuel = 91.9 * (-0.1386 * m).exp() * (1. + m.powf(5.31) / 49_300_000.);
-    (0.208 * fw * fuel).clamp(0., f64::INFINITY)
+    daily_isi_with_factors(m, fw)
+}
+
+/// Initial Spread Index using dtype-aware moisture and wind factors.
+#[doc(hidden)]
+#[must_use]
+pub fn daily_isi_with_factors(moisture: f64, wind_factor: f64) -> f64 {
+    let fuel =
+        91.9 * (-0.1386 * moisture).exp() * (1. + masked_power(moisture, 5.31) / 49_300_000.);
+    (0.208 * wind_factor * fuel).clamp(0., f64::INFINITY)
 }
