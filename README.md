@@ -163,7 +163,9 @@ reference; `backend='rust'` raises `ImportError` when the extension is missing.
 `backend_in_use` is `None` before initialization and then `'python'` or `'rust'`.
 The backend stays fixed for that instance, including reinitialization. Create a
 new instance to change it. Calculation errors do not trigger fallback or replay.
-Reading or changing calibration tables before initialization pins auto to Python.
+With the initial, unconfigured package default, accessing calibration tables before
+initialization pins that instance to Python. If an explicit package selection resolves
+to Rust, initialize the calibrated instance with `backend='python'`.
 Explicit imports never dispatch and do not take a `backend=` selector.
 
 Rust threads default to **1**; **0** uses all available cores. Keep 1 for many

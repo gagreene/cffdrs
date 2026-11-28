@@ -6,10 +6,9 @@ Python. Rust float results agree with Python to rtol 1e-9, and integer results
 agree exactly, including the documented conditional missing-value exports.
 """
 import importlib
-from functools import wraps
 from typing import Any
 
-from cffdrs._backend import configured_engine, get_engine
+from cffdrs._backend import configured_engine, get_engine, native_fbp_extension, wrap_backend_function
 
 from .python import FBP as PythonFBP
 from .python import fbpMultiprocessArray as _python_multiprocess
@@ -31,14 +30,16 @@ def available_backends() -> list[str]:
     # facade still fails to import (for example without rasterio)
     for name, module in [('rust', 'cffdrs.cffbps.rust'), ('cupy', 'cffdrs.cffbps.cupy')]:
         try:
+            if name == 'rust':
+                native_fbp_extension()
             importlib.import_module(module)
-        except ImportError:
+        except (ImportError, OSError):
             continue
         backends.append(name)
     return backends
 
 
-@wraps(_python_multiprocess)
+@wrap_backend_function(_python_multiprocess)
 def fbpMultiprocessArray(*args, **kwargs):
     selection = configured_engine()
     if selection is not None and selection.name == 'rust':
@@ -113,8 +114,10 @@ class AutoFBP:
                    convert_fuel_type_codes=False, percentile_growth=50, fmc=None, *, backend='auto', threads=1):
         """Initialize with Python's inputs plus a fixed backend and Rust threads.
 
-        Auto silently uses Python when Rust is unavailable or a calibration table
-        was accessed. Forcing Rust in either case raises an informative error.
+        Auto uses the package default. Under implicit auto, accessing a Python
+        calibration table pins this instance to Python. If an explicit package
+        selection resolves to Rust, initialize the calibrated model with
+        backend='python'. A forced Rust request requires the FBP extension.
         Reinitialization resets model inputs while retaining the chosen backend.
         ``threads`` is used by Rust only: 1 (default) uses the calling thread, 0 uses every
         available core, and Python ignores it.
@@ -140,8 +143,8 @@ class AutoFBP:
                 chosen = 'rust'
             elif backend == 'rust':
                 try:
-                    importlib.import_module('cffdrs._rust')
-                except ImportError as error:
+                    native_fbp_extension()
+                except (ImportError, OSError) as error:
                     raise ImportError(_RUST_INSTALL) from error
                 else:
                     # Import errors from the facade and errors during calculation

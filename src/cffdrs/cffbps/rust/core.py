@@ -4,9 +4,9 @@ Inputs are copied. Modify them through assignments or the explicit setters; edit
 an original input buffer in place does not update the model. Computed results are
 available through getParams. After runFBP, call reset before using individual stages.
 """
-import importlib
-
 import numpy as np
+
+from cffdrs._backend import native_fbp_extension
 
 from ..common import inputs
 from ..common.constants import open_fuel_types, valid_outputs
@@ -15,8 +15,8 @@ from ._convert import finish, to_nan
 from ._scalar_masks import ScalarMasks
 
 try:
-    _rust = importlib.import_module('cffdrs._rust')
-except ImportError as error:
+    _rust = native_fbp_extension()
+except (ImportError, OSError) as error:
     raise ImportError('Rust FBP requires the cffdrs extension: install with pip install cffdrs-fire '
                       'or build the checkout with uv sync --extra test --extra dev') from error
 
@@ -383,7 +383,6 @@ for _name in (
         'calcRosPercentileGrowth calcCFB calcAccelParam calcFireType calcCFC calcTFC '
         'calcHFI calcFireIntensityClass').split():
     setattr(FBP, _name, _stage_method(_name))
-
 
 
 

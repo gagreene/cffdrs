@@ -537,7 +537,9 @@ Rust does not implement per-instance table calibration, Python result attribute
 reads, canopy lookup override arguments, block processing or Python multiprocessing.
 Choose `backend='python'` for those operations. The automatic wrapper rejects
 unsupported operations without switching or replaying. Calibration table access
-before initialization pins Python. Canopy injection on Rust uses setters after
+before initialization pins Python under the implicit package default. With a package
+default explicitly set to Rust (including explicit auto resolving to Rust), the
+calibrated instance requires `initialize(..., backend='python')`. Canopy injection on Rust uses setters after
 its lookup stage; result reads use `getParams`.
 
 ### Upgrading PyroCell

@@ -1,6 +1,7 @@
 """Select the complete FBP and FWI engine for ordinary Python calls."""
 
 from dataclasses import dataclass
+from functools import WRAPPER_ASSIGNMENTS, partial, wraps
 from importlib import import_module
 from threading import RLock
 from types import ModuleType
@@ -17,16 +18,16 @@ class _Engine:
 _engine: _Engine | None = None
 _lock = RLock()
 
+# Keep the callable's actual module so pickle and multiprocessing can locate it.
+wrap_backend_function = partial(wraps, assigned=tuple(key for key in WRAPPER_ASSIGNMENTS if key != "__module__"))
+
 
 def _resolve(name: str, explicit: bool) -> _Engine:
     if name not in ("auto", "python", "rust"):
         raise ValueError("backend must be 'auto', 'python', or 'rust'")
     if name != "python":
         try:
-            extension = import_module("cffdrs._rust")
-            for symbol in ("FbpGrid", "run_fbp_grid"):
-                if not callable(getattr(extension, symbol, None)):
-                    raise ImportError(f"missing FBP binding {symbol}")
+            extension = native_fbp_extension()
             rust_fwi = import_module("cffdrs.cffwis.rust")
             rust_fwi.require_native(extension)
             rust_fbp = import_module("cffdrs.cffbps.rust")
@@ -54,6 +55,15 @@ def get_engine() -> _Engine:
         if _engine is None:
             _engine = _resolve("auto", False)
         return _engine
+
+
+def native_fbp_extension() -> ModuleType:
+    """Load the extension and verify the public FBP facade's native dependencies."""
+    extension = import_module("cffdrs._rust")
+    for symbol in ("FbpGrid", "run_fbp_grid"):
+        if not callable(getattr(extension, symbol, None)):
+            raise ImportError(f"missing FBP binding {symbol} in cffdrs-fire")
+    return extension
 
 
 def set_backend(backend: str) -> None:
