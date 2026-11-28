@@ -8,7 +8,9 @@ Subpackages / modules:
 - ``cffdrs.cffwis``          Fire Weather Index System (FWI) with NumPy and Rust backends
 - ``cffdrs.diurnal_ffmc_lawson``  Diurnal FFMC (Lawson) interpolation
 
-Select the package CPU engine with ``cffdrs.set_backend('auto' | 'python' | 'rust')``.
+Select the CPU engine for both systems with ``cffdrs.set_backend('auto')``,
+``cffdrs.set_backend('python')``, or ``cffdrs.set_backend('rust')``.
+Automatic selection uses Rust when both native backends are available.
 """
 from importlib.metadata import PackageNotFoundError, version
 

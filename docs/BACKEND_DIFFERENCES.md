@@ -1,9 +1,10 @@
 # Known differences between the Python and Rust backends
 
-The Python backend (`cffdrs.cffbps.python`) is the reference. The Rust backend
-(`cffdrs.cffbps.rust`, and `cffdrs.cffbps.FBP` when the extension is installed) must
-agree with it, except where this register says otherwise. This file is the single list
-of known differences, so effort to close or accept them can be planned in one place.
+The Python backend (`cffdrs.cffbps.python`) is the reference for FBP. This
+register lists known differences for the explicit Rust backend and for
+`cffdrs.cffbps.FBP` instances initialized with Rust. The shared automatic
+package engine requires both native FBP and FWI. An explicit FBP instance
+override can use the native FBP bindings independently.
 `docs/CODEBASE.md` ("Outputs and intentional differences") describes the output
 contract in prose; this register tracks each difference individually.
 
@@ -11,7 +12,8 @@ contract in prose; this register tracks each difference individually.
 
 The ten FWI operations use `cffdrs.cffwis.python` as their reference. The native
 engine accepts ordinary numeric scalars, NumPy arrays and masked arrays. Custom
-ndarray arithmetic and user-modified Lawson tables require the Python engine.
+ndarray arithmetic, unsupported numeric dtypes, and user-modified Lawson tables
+require the Python engine.
 Select it with `cffdrs.set_backend('python')` or import `cffdrs.cffwis.python`
 directly. A native call encountering one of these customizations raises an error.
 
@@ -55,7 +57,7 @@ plan to change), **open** (should be revisited), **fixed** (kept for history).
 |---|---|---|---|---|
 | BD-04 | Numerical agreement | Reference | rtol 1e-9 for floats, exact for integers; not bit identical (operation order) | intentional |
 | BD-05 | 0-d inputs | Some outputs are `memoryview` objects | 0-d inputs treated as scalars | intentional (D12c) |
-| BD-06 | Python-only operations | `rosParams`, `open_fuel_types`, `non_crowning_fuels`, `fbpCBH_CFL_HT_LUT`, `block=`, `fbpMultiprocessArray`, `getCBH_CFL(ftype, cbh, cfl)` overrides, reading computed attributes such as `fbp.hros` | Not supported: raise with a message naming `backend='python'` (or `getParams([...])`); `AutoFBP` fixes the backend once at `initialize` | intentional (D7, D8) |
+| BD-06 | Python-only operations | `rosParams`, `open_fuel_types`, `non_crowning_fuels`, `fbpCBH_CFL_HT_LUT`, `block=`, `fbpMultiprocessArray`, `getCBH_CFL(ftype, cbh, cfl)` overrides, reading computed attributes such as `fbp.hros` | Use `backend='python'` for instance methods or `getParams([...])` to read computed Rust results. For Python workers, use `cffdrs.cffbps.python.fbpMultiprocessArray` or select Python for the package. The public multiprocessing helper keeps using Python workers under the implicit default. | intentional (D7, D8) |
 | BD-07 | In-place edits of arrays passed to `initialize` | Seen by the next calculation (references are held; the FMC cache is keyed on content) | Not seen: Rust owns copies; use `setParams`, assignment, `set_override` | intentional (D16e) |
 | BD-08 | A `calcX` step after `runFBP()` | Allowed (everything is stored) | `RuntimeError`: call `reset()` first (unrequested intermediates were not stored) | intentional (D16a) |
 | BD-09 | Freed fields | Never freed | Reading a field outside `out_request` after a run, or after its last planned reader, raises `ValueError` naming the field | intentional (D5) |

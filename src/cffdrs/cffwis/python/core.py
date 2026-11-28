@@ -467,8 +467,6 @@ def diurnalFFMC_lawson(
     Predict hourly (diurnal) FFMC using the Lawson interpolation method.
     Valid for times from noon (12:00 LST) of the current day to 11:59 LST the next morning.
 
-    This function wraps the `hourly_ffmc_lawson_vectorized` function from `diurnal_ffmc_lawson.py'.
-
     Note: this is independent of `hourlyFFMC` (Van Wagner 1977 / Alexander et al. 1984 recursive
     model). The two are not interchangeable — this method interpolates from a daily 1200 FFMC,
     while `hourlyFFMC` recomputes FFMC recursively hour by hour from weather observations.

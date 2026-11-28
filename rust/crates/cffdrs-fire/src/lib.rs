@@ -10,6 +10,8 @@
 //!
 //! The [cffbps] module contains the FBP API. Its public submodules are also
 //! available at their original crate-root paths.
+//! The [cffwis] module contains the ten scalar FWI calculations, including
+//! daily indices, recursive hourly FFMC, Lawson interpolation and spring startup DC.
 //!
 //! # Module map
 //!
@@ -61,6 +63,11 @@
 //! (`FbpResult::default()` still works). The input types [`cffbps::fbp::FbpInput`] and
 //! [`cffbps::grid::GridInput`] stay constructible by struct literal on purpose;
 //! [`cffbps::fbp::FbpInput::new`] is the forward-compatible constructor.
+//!
+//! # Changes in 0.5.0
+//!
+//! The crate adds the [cffwis] API and groups the FBP APIs under [cffbps].
+//! Earlier FBP module paths remain public re-exports.
 //!
 //! # Changes in 0.4.1
 //!

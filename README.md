@@ -56,18 +56,21 @@ future NumPy/SciPy releases or untested dependency combinations.
 | `cffdrs.cffbps.rust` | Explicit Rust FBP backend over the owned native grid |
 | `cffdrs.cffbps.cupy` | Experimental CuPy GPU backend |
 | `cffdrs.cffwis` | FWI System: FFMC/DMC/DC/ISI/BUI/FWI/DSR functions (hourly + daily) |
-| `cffdrs.diurnal_ffmc_lawson` | Diurnal (hourly) FFMC interpolation per Lawson et al. |
+| `cffdrs.cffwis.python` | Explicit NumPy FWI reference backend |
+| `cffdrs.cffwis.rust` | Explicit Rust FWI backend for scalars and arrays |
+| `cffdrs.diurnal_ffmc_lawson` | Historical import path for the NumPy Lawson interpolation module |
 | `cffdrs._rust` | Native FBP grid and FWI array bindings |
 
 The repository is a mixed Python/Rust project. Python package sources live under
 `src/cffdrs`; the top-level `rust/` directory is a Cargo workspace containing:
 
 - `cffdrs-fire`: dependency-free Rust `cffbps` and `cffwis` modules.
-- `cffdrs-py`: thin PyO3 bindings that install as `cffdrs._rust` in the same
-  `cffdrs` wheel as the Python package.
+- `cffdrs-py`: the PyO3 binding crate that builds `cffdrs._rust` for the
+  `cffdrs-fire` Python wheel.
 
 The Python implementation is the behavioral reference. The Python distribution
-(`cffdrs-py`) is **0.4.0**. The independent `cffdrs-fire` core is **0.5.0**.
+`cffdrs-fire` is **0.4.0** and imports as `cffdrs`. The independent
+`cffdrs-fire` Rust core is **0.5.0**.
 `cffdrs._rust.FbpGrid` is a low-level stateful grid in a private extension module;
 normal Python callers use `FBP`, which prepares inputs and exports reference-compatible
 results. Keeping `rust/` beside `src/` separates the Cargo workspace from Python imports.
@@ -75,6 +78,18 @@ results. Keeping `rust/` beside `src/` separates the Cargo workspace from Python
 Wheels use `cp311-abi3` (one per platform). The release workflow tests Python
 3.11–3.14. Future CPython ABI compatibility does not certify future NumPy/SciPy
 support or untested dependency combinations. Free-threaded Python is unsupported.
+
+## Changes in Python 0.4.0 and Rust core 0.5.0
+
+- **Native FWI.** The Rust crate implements all ten FWI functions. The Python
+  functions keep their existing names and signatures and accept scalars, NumPy
+  arrays, and masked arrays.
+- **Package-wide backend selection.** Use `cffdrs.set_backend('auto')`,
+  `cffdrs.set_backend('rust')`, or `cffdrs.set_backend('python')` for FWI calls
+  and new FBP instances. Select the Python backend for custom FWI array arithmetic
+  or modified Lawson tables.
+- **Rust namespaces.** Import FBP through `cffdrs_fire::cffbps` and FWI through
+  `cffdrs_fire::cffwis`. The earlier crate-root FBP module paths remain available.
 
 ## Fire Behavior Prediction (`cffdrs.cffbps`)
 
@@ -141,7 +156,13 @@ the new values against `alpha = 0.115 - 18.8 * CFB^2.5 * exp(-8 * CFB)`.
 
 ### Choosing a backend
 
-`cffdrs.set_backend('auto')` chooses Rust when the native extension provides both FBP and FWI. Otherwise it selects Python for both. This is the default on first use. Call `cffdrs.set_backend('rust')` to require the complete native engine or `cffdrs.set_backend('python')` to use NumPy directly. A failed Rust selection raises `ImportError` and preserves the previous setting. Previously imported FWI functions use the new selection on their next call. Initialized FBP models keep their engine.
+`cffdrs.set_backend('auto')` chooses Rust when the native extension provides both
+FBP and FWI. Otherwise it selects Python for both. This is the default on first
+use. Call `cffdrs.set_backend('rust')` to require the complete native engine or
+`cffdrs.set_backend('python')` to use NumPy directly. A failed Rust selection
+raises `ImportError` and preserves the previous setting. Previously imported FWI
+functions use the new selection on their next call. Initialized FBP models keep
+their engine.
 
 ```python
 import cffdrs
@@ -158,8 +179,9 @@ from cffdrs.cffbps.rust import FBP as RustFBP  # requires the extension
 ```
 
 `FBP.initialize(..., backend='auto', threads=4)` uses the package default.
-An explicit instance-level `backend='python'` forces the
-reference; `backend='rust'` raises `ImportError` when the extension is missing.
+An explicit instance-level setting overrides the package default for that FBP
+instance. `backend='python'` uses the reference. `backend='rust'` requires the
+native FBP bindings and raises `ImportError` if they are unavailable.
 `backend_in_use` is `None` before initialization and then `'python'` or `'rust'`.
 The backend stays fixed for that instance, including reinitialization. Create a
 new instance to change it. Calculation errors do not trigger fallback or replay.
@@ -175,9 +197,10 @@ values; integer results agree exactly. Bit identity with NumPy is not promised.
 
 On Rust, access computed results through `getParams(['hros', ...])`. Per-instance
 lookup-table calibration (`rosParams`, `open_fuel_types`, etc.), result attribute
-reads, `runFBP(block=...)`, `getCBH_CFL(ftype=..., cbh=..., cfl=...)` overrides,
-and `fbpMultiprocessArray` require Python. Choose `backend='python'` before
-initialization for those workflows. For Rust canopy injection, run
+reads, `runFBP(block=...)`, and `getCBH_CFL(ftype=..., cbh=..., cfl=...)` overrides
+require `backend='python'` on the FBP instance. For Python multiprocessing,
+import `fbpMultiprocessArray` from `cffdrs.cffbps.python` or select the Python
+package engine. For Rust canopy injection, run
 `getCBH_CFL()` and then `setParams({'cbh': ..., 'cfl': ...})` in a staged pipeline.
 Rust uses threads for parallel work. See [the lifecycle and stage reference](https://github.com/gagreene/cffdrs/blob/master/docs/CODEBASE.md)
 for memory retention and supported update routes.
