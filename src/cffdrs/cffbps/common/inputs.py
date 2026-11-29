@@ -412,6 +412,16 @@ def prepare_inputs(*, fuel_type, wx_date, lat, long, elevation, slope, aspect, w
                           raw, range_policy, clips)
 
 
+def prepare_override_updates(updates, raw, fuel_mask, *, refresh):
+    """Pair each supplied or remasked override with its original value before a batch changes the fuel grid."""
+    prepared = {}
+    for name in ('d0', 'dj', 'fmc'):
+        if refresh or name in updates:
+            value = updates.get(name, raw.get(name))
+            prepared[name] = value, apply_fuel_mask(value, fuel_mask)
+    return prepared
+
+
 def validate_wx_date(wx_date) -> int:
     """Require ``wx_date`` to be an int formatted YYYYMMDD and return it."""
     if not isinstance(wx_date, int):

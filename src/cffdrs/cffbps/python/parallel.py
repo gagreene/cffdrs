@@ -12,7 +12,8 @@ from multiprocessing import Pool, current_process
 import numpy as np
 import psutil
 
-from ..common.inputs import prepare_inputs, warn_input_range_clips
+from ..common import inputs
+from ..common.input_ranges import parse_range_policy, validate_input_range
 from .core import FBP
 
 
@@ -213,24 +214,34 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
                   ws, wd, ffmc, bui, pc, pdf, gfl, gcf, d0, dj, out_request,
                   convert_fuel_type_codes]
 
-    if not any(isinstance(value, np.ndarray) for value in input_list):
+    shapes = {value.shape for value in input_list if isinstance(value, np.ndarray)}
+    if not shapes:
         raise ValueError('Unable to use the multiprocessing function. There are no arrays in the inputs')
-    prepared = prepare_inputs(
-        fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation, slope=slope,
-        aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf, gfl=gfl, gcf=gcf,
-        d0=d0, dj=dj, out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes,
-        out_of_range=out_of_range,
-    )
-    warn_input_range_clips(prepared.range_clips)
-    fields = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'pc', 'pdf', 'gfl', 'gcf')
-    for index, field in enumerate(fields, start=2):
+    if len(shapes) > 1:
+        raise ValueError(f'All arrays must have the same dimensions. '
+                         f'The following range of dimensions exists: {shapes}')
+    shape = next(iter(shapes))
+    range_policy = parse_range_policy(out_of_range)
+    inputs.validate_wx_date(wx_date)
+    fuel, _ = inputs.prepare_fuel_type(fuel_type, convert_fuel_type_codes)
+    fuel_mask = inputs.fuel_mask_of(fuel)
+    clips = []
+    for index, field in enumerate(inputs.MODEL_INPUTS, start=2):
         if field == 'elevation':
             continue
-        corrected = prepared.raw[field]
+        supplied = inputs.coerce_input(field, input_list[index], default=inputs.NORMALISED_INPUTS.get(field))
+        corrected, clip = validate_input_range(
+            field, supplied, shape=shape, fuel_mask=fuel_mask, out_of_range=range_policy,
+        )
+        if clip is not None:
+            clips.append(clip)
+        if corrected is supplied:
+            continue
         if isinstance(input_list[index], np.ndarray) or corrected.size != 1:
             input_list[index] = corrected
         else:
             input_list[index] = np.nan if np.ma.is_masked(corrected) else corrected.item()
+    inputs.warn_input_range_clips(tuple(clips))
 
     # Split the corrected arrays. Workers see only valid, masked or missing inputs.
     array_indices = [i for i, value in enumerate(input_list) if isinstance(value, np.ndarray)]

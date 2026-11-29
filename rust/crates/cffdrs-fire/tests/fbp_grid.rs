@@ -871,6 +871,64 @@ fn same(a: f64, b: f64) -> bool {
 // ---- input range tests ----
 
 #[test]
+fn input_range_diagnostics_count_all_and_sample_five() {
+    let d = data(9, &[2]);
+    let values = [
+        -2.0,
+        -9999.0,
+        f64::NAN,
+        400.0,
+        -5.0,
+        361.0,
+        400.0,
+        370.0,
+        65535.0,
+    ];
+    let input = GridInput {
+        fuel_type: &[2, 0, 2, 19, 20, 2, 2, 2, 2],
+        aspect_deg: (&values).into(),
+        ..d.input(50.0)
+    };
+    let error = FbpGrid::new(&input, &[]).unwrap_err();
+    let GridError::InputRange(details) = &error else {
+        panic!("expected range error")
+    };
+    assert_eq!(details.count, 7);
+    assert_eq!(details.minimum.get(), 0.0);
+    assert_eq!(details.maximum.unwrap().get(), 360.0);
+    assert_eq!(
+        details
+            .sample
+            .iter()
+            .map(|(i, v)| (*i, v.get()))
+            .collect::<Vec<_>>(),
+        [(0, -2.0), (3, 400.0), (4, -5.0), (5, 361.0), (6, 400.0)]
+    );
+    assert_eq!(
+        details
+            .likely_nodata
+            .iter()
+            .map(|v| v.get())
+            .collect::<Vec<_>>(),
+        [65535.0]
+    );
+    assert_eq!(
+        error.to_string(),
+        concat!(
+            "aspect has 7 invalid cell(s), minimum 0, maximum 360 or -1 for flat terrain",
+            "; [0]=-2; [3]=400; [4]=-5; [5]=361; [6]=400",
+            ". Possible undeclared raster nodata. Mask those cells before modeling."
+        )
+    );
+    let mut grid = data(1, &[2]).grid(50.0, &[]);
+    let error = grid.set_const(Field::Ws, -12.0).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "ws has 1 invalid cell(s), minimum 0; [0]=-12"
+    );
+}
+
+#[test]
 fn input_range_endpoints_and_adjacent_values() {
     let data = data(1, &[2]);
     let mut grid = data.grid(50.0, &[]);
@@ -926,46 +984,23 @@ fn input_range_endpoints_and_adjacent_values() {
 }
 
 #[test]
-fn input_range_rejects_active_cells() {
-    let d = data(4, &[2]);
-    let input = GridInput {
-        ws: PerCell::Const(-9999.0),
-        ..d.input(50.0)
-    };
-    let GridError::InputRange(err) = FbpGrid::new(&input, &[]).unwrap_err() else {
-        panic!("expected range error")
-    };
-    assert_eq!((err.input_name, err.count), ("ws", 4));
-    assert_eq!(err.sample[3].0, 3);
-    assert_eq!(err.likely_nodata[0].get(), -9999.0);
-    assert!(matches!(
-        cffdrs_fire::grid::run_grid(&input),
-        Err(GridError::InputRange(_))
-    ));
-}
-
-#[test]
-fn input_range_mutations_preserve_hidden_values() {
-    let d = data(3, &[2, 0, 20]);
-    let input = GridInput {
-        ws: (&[0.0, -9999.0, -1e-6]).into(),
-        ..d.input(50.0)
-    };
-    let mut grid = FbpGrid::new(&input, &[]).unwrap();
-    assert_eq!(grid.get(Field::Ws).unwrap()[2], 0.0);
-    assert!(matches!(
-        grid.set_fuel(&[2, 2, 20]),
-        Err(GridError::InputRange(_))
-    ));
-    assert_eq!(grid.get(Field::FuelType).unwrap(), [2.0, 0.0, 20.0]);
-    for field in [Field::AspectIn, Field::Aspect, Field::WdIn, Field::Wd] {
-        let Err(StageError::InputRange(err)) = grid.set_const(field, 361.0) else {
-            panic!("expected error")
-        };
-        assert_eq!(err.count, 2);
+fn input_range_flat_angle_requires_exact_flag() {
+    let mut grid = data(3, &[2]).grid(50.0, &[Field::Aspect, Field::Sf]);
+    grid.set_const(Field::Slope, 14.0).unwrap();
+    grid.set(Field::AspectIn, &[-1.0, 0.0, 1.0]).unwrap();
+    grid.run_stage(Stage::InvertWindAspect, 1).unwrap();
+    grid.run_stage(Stage::CalcSf, 1).unwrap();
+    assert_eq!(grid.get(Field::Aspect).unwrap(), [180.0, 180.0, 181.0]);
+    let slope_factor = grid.get(Field::Sf).unwrap();
+    assert_eq!(slope_factor[0], 1.0);
+    assert!(slope_factor[1] > 1.0);
+    assert_eq!(slope_factor[1], slope_factor[2]);
+    for bits in [(-1.0_f64).to_bits() - 1, (-1.0_f64).to_bits() + 1] {
+        assert!(matches!(
+            grid.set_const(Field::AspectIn, f64::from_bits(bits)),
+            Err(StageError::InputRange(_))
+        ));
     }
-    grid.set_const(Field::Ws, 5.0).unwrap();
-    grid.set_fuel(&[2, 2, 20]).unwrap();
 }
 
 #[test]
@@ -998,6 +1033,85 @@ fn input_range_flat_scalar_and_grid() {
     assert_eq!(g.get(Field::Raz).unwrap()[1], expected.raz);
     g.run_fused(1).unwrap();
     assert_eq!(g.get(Field::Wsv).unwrap()[1], expected.wsv);
+}
+
+#[test]
+fn input_range_mutations_preserve_hidden_values() {
+    let d = data(3, &[2, 0, 20]);
+    let input = GridInput {
+        ws: (&[0.0, -9999.0, -1e-6]).into(),
+        ..d.input(50.0)
+    };
+    let mut grid = FbpGrid::new(&input, &[]).unwrap();
+    assert_eq!(grid.get(Field::Ws).unwrap()[2], 0.0);
+    assert!(matches!(
+        grid.set_fuel(&[2, 2, 20]),
+        Err(GridError::InputRange(_))
+    ));
+    assert_eq!(grid.get(Field::FuelType).unwrap(), [2.0, 0.0, 20.0]);
+    for field in [Field::AspectIn, Field::Aspect, Field::WdIn, Field::Wd] {
+        let Err(StageError::InputRange(err)) = grid.set_const(field, 361.0) else {
+            panic!("expected error")
+        };
+        assert_eq!(err.count, 2);
+    }
+    grid.set_const(Field::Ws, 5.0).unwrap();
+    grid.set_fuel(&[2, 2, 20]).unwrap();
+}
+
+#[test]
+fn input_range_nodata_classes() {
+    let mut grid = data(1, &[2]).grid(50.0, &[]);
+    let float_nodata = -3.402_823_5e38;
+    for (value, expected) in [
+        (-9999.0, Some(-9999.0)),
+        (float_nodata, Some(float_nodata)),
+        (f64::from(f32::MIN), Some(float_nodata)),
+        (32767.0, Some(32767.0)),
+        (65535.0, Some(65535.0)),
+        (-9998.0, None),
+        (f64::INFINITY, None),
+    ] {
+        let Err(StageError::InputRange(error)) = grid.set_const(Field::Lat, value) else {
+            panic!("expected range error for {value}")
+        };
+        assert_eq!(
+            error
+                .likely_nodata
+                .iter()
+                .map(|v| v.get())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn input_range_rejects_active_cells() {
+    let d = data(4, &[2]);
+    let input = GridInput {
+        ws: PerCell::Const(-9999.0),
+        ..d.input(50.0)
+    };
+    let GridError::InputRange(err) = FbpGrid::new(&input, &[]).unwrap_err() else {
+        panic!("expected range error")
+    };
+    assert_eq!((err.input_name, err.count), ("ws", 4));
+    assert_eq!(err.sample[3].0, 3);
+    assert_eq!(err.likely_nodata[0].get(), -9999.0);
+    assert!(matches!(
+        cffdrs_fire::grid::run_grid(&input),
+        Err(GridError::InputRange(_))
+    ));
+}
+
+#[test]
+fn input_range_signed_zero_stays_negative() {
+    let mut grid = data(2, &[2]).grid(50.0, &[]);
+    grid.set(Field::Ws, &[-0.0, -1e-6]).unwrap();
+    let wind = grid.get(Field::Ws).unwrap();
+    assert_eq!(wind[0].to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(wind[1].to_bits(), 0.0_f64.to_bits());
 }
 
 // ---- other tests ----

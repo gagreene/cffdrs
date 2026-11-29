@@ -182,6 +182,35 @@ def test_python_flat_grid_preserves_slope_and_missing_aspect_masks():
 
 
 # ---- foliar moisture ----
+@pytest.mark.parametrize('route', ['setParams', 'calcFMC'])
+@pytest.mark.parametrize('name', ['d0', 'dj', 'fmc'])
+def test_invalid_override_shape_leaves_range_updates_unapplied(make, route, name):
+    model = make(fuel_type=np.array([2, 0]), out_of_range='clip')
+    before_ws = np.asanyarray(model.ws).copy()
+    before_lat = np.asanyarray(model.lat).copy()
+
+    with warnings.catch_warnings(record=True) as caught, pytest.raises(ValueError):
+        warnings.simplefilter('always')
+        if route == 'setParams':
+            model.setParams({'ws': -5.0, name: np.ones(3)})
+        else:
+            model.calcFMC(lat=100.0, **{name: np.ones(3)})
+
+    assert not any(isinstance(item.message, InputRangeWarning) for item in caught)
+    np.testing.assert_array_equal(np.asanyarray(model.ws), before_ws)
+    np.testing.assert_array_equal(np.asanyarray(model.lat), before_lat)
+
+
+def test_failed_override_does_not_replace_the_raw_value_used_when_fuel_changes(make):
+    model = make(fuel_type=np.array([2, 0]), fmc=95.0)
+    with pytest.raises(ValueError):
+        model.set_override('fmc', np.ones(3))
+
+    model.fuel_type = np.array([0, 2])
+
+    np.testing.assert_array_equal(model.getParams(['fmc'])[0], [np.nan, 95.0])
+
+
 @pytest.mark.parametrize('route', ['initialize', 'calcFMC'])
 def test_int8_longitude_minimum_matches_float_longitude(make, route):
     fields = ['latn', 'fmc', 'fme']
@@ -252,6 +281,33 @@ def test_calcfmc_applies_the_initialized_clip_policy(make):
 
 
 # ---- fuel changes ----
+def test_batch_checks_override_shape_against_prospective_fuel_mask(make):
+    model = make(fuel_type=np.array([2, 2]), out_of_range='clip')
+    before = model.runFBP()
+    with warnings.catch_warnings(record=True) as caught, pytest.raises(ValueError):
+        warnings.simplefilter('always')
+        model.setParams({'ws': -5.0, 'fmc': np.ones(3), 'fuel_type': np.array([2, 0])})
+
+    assert not any(isinstance(item.message, InputRangeWarning) for item in caught)
+    np.testing.assert_array_equal(model.getParams(['fuel_type'])[0], [2, 2])
+    for actual, previous in zip(model.getParams(['ws', 'ffmc', 'hros']), before, strict=True):
+        np.testing.assert_array_equal(actual, previous)
+
+
+@pytest.mark.parametrize('route', ['setParams', 'calcFMC'])
+def test_batch_overrides_broadcast_to_the_active_fuel_mask(make, route):
+    fuel = np.array([[2, 0], [2, 2]])
+    fmc = np.ma.array([[95.0], [105.0]], mask=[[False], [True]])
+    model = make(fuel_type=fuel if route == 'calcFMC' else np.full((2, 2), 2), out_of_range='clip')
+    with pytest.warns(InputRangeWarning):
+        if route == 'calcFMC':
+            model.calcFMC(lat=100.0, fmc=fmc)
+        else:
+            model.setParams({'ws': -5.0, 'fmc': fmc, 'fuel_type': fuel})
+
+    np.testing.assert_array_equal(model.getParams(['fmc'])[0], [[95.0, np.nan], [np.nan, np.nan]])
+
+
 @pytest.mark.parametrize('route', ['initialize', 'setParams'])
 def test_clipped_scalar_keeps_hidden_original_values_for_fuel_updates(make, route):
     masked_fuel = np.array([2, 0, 0])

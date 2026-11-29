@@ -361,9 +361,8 @@ class FBP:
             return value
         return inputs.apply_fuel_mask(value, inputs.fuel_mask_of(self.fuel_type))
 
-    def _set_prepared_override(self, name, raw):
+    def _set_prepared_override(self, name, raw, supplied):
         self._raw[name] = raw
-        supplied = self._fuel_masked(raw)
         if name == 'd0':
             self._d0_supplied, self._d0_res = supplied, None
         elif name == 'dj':
@@ -372,12 +371,15 @@ class FBP:
             self._fmc_supplied, self._fmc_res = supplied, None
             self._derive_fme_from_the_override()
 
-    def _update_inputs(self, updates) -> None:
-        """Validate a caller update before replacing any inputs or applying the fuel mask."""
+    def _update_inputs(self, updates, overrides=None):
+        """Preflight inputs and overrides together, then return the supplied overrides for their setters."""
+        overrides = {} if overrides is None else overrides
         shape = self.ref_array.shape if self.return_array else ()
         prepared = inputs.prepare_input_updates(
             updates, self._raw, self.fuel_type, shape=shape,
             range_policy=getattr(self, '_range_policy', 'error'), convert_fuel_type_codes=self.convert_fuel_type_codes)
+        prepared_overrides = inputs.prepare_override_updates(
+            overrides, self._raw, prepared.fuel_mask, refresh=prepared.refresh_overrides)
         inputs.warn_input_range_clips(prepared.range_clips)
         if prepared.fuel is not None:
             fuel, self.ftypes = prepared.fuel
@@ -389,12 +391,10 @@ class FBP:
                 self._wd_inv = self._aspect_inv = None
             else:
                 setattr(self, '_' + name, value)
-        if prepared.refresh_overrides:
-            self._d0_supplied = self._fuel_masked(self._raw.get('d0'))
-            self._dj_supplied = self._fuel_masked(self._raw.get('dj'))
-            self._fmc_supplied = self._fuel_masked(self._raw.get('fmc'))
-            self._d0_res = self._dj_res = self._fmc_res = None
-            self._derive_fme_from_the_override()
+        for name, (raw, supplied) in prepared_overrides.items():
+            if name not in overrides:
+                self._set_prepared_override(name, raw, supplied)
+        return prepared_overrides
 
     @property
     def aspect(self):
@@ -1166,7 +1166,8 @@ class FBP:
         """
         if name not in ('d0', 'dj', 'fmc'):
             raise ValueError("set_override name must be 'd0', 'dj' or 'fmc'")
-        self._set_prepared_override(name, coerce_override(name, values))
+        raw = coerce_override(name, values)
+        self._set_prepared_override(name, raw, self._fuel_masked(raw))
 
     def setParams(self, set_dict: dict) -> None:
         """
@@ -1178,14 +1179,13 @@ class FBP:
         overrides = inputs.verify_parameter_updates(set_dict)
         input_updates = {name: value for name, value in set_dict.items()
                          if name in inputs.MODEL_INPUTS or name == 'fuel_type'}
-        if input_updates:
-            self._update_inputs(input_updates)
+        prepared_overrides = self._update_inputs(input_updates, overrides) if input_updates or overrides else {}
         # An explicit fme goes last so it wins over the one derived from a supplied fmc in this call.
         for key, value in sorted(set_dict.items(), key=lambda item: item[0] == 'fme'):
             if key in input_updates or not hasattr(self, key):
                 continue
             if key in overrides:
-                self._set_prepared_override(key, overrides[key])
+                self._set_prepared_override(key, *prepared_overrides[key])
             elif key == 'wx_date':
                 self.wx_date = inputs.validate_wx_date(value)
             elif key == 'percentile_growth':
