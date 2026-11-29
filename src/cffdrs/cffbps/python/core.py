@@ -376,7 +376,8 @@ class FBP:
     def _preserve_grass_edits(self, updates):
         """Capture writes to the effective grass arrays while keeping other defaults."""
         raw = self._raw.copy()
-        expected = self._resolved_grass(raw) if self._wheat_cells is not None else {}
+        expected = (self._resolved_grass(raw)
+                    if self._wheat_cells is not None or 'fuel_type' in updates else {})
         for name in ('gfl', 'gcf'):
             key = f'{name}_edits'
             if name in updates:
@@ -393,7 +394,10 @@ class FBP:
     def _resolved_grass(self, raw):
         values = {}
         for name in ('gfl', 'gcf'):
-            legacy = inputs.normalize_model_input(name, raw[name])
+            source = raw[name]
+            if source is not None and (raw.get(f'{name}_omitted') or raw.get(f'{name}_scalar_nan')):
+                source = mask.array([inputs.NORMALISED_INPUTS[name]])
+            legacy = inputs.normalize_model_input(name, source)
             edits = raw.get(f'{name}_edits')
             if edits is not None:
                 replacement = inputs.normalize_model_input(name, mask.masked_invalid(edits.data))

@@ -138,6 +138,26 @@ def test_python_grass_edits_survive_fuel_update_and_preserve_unedited_defaults()
 
 
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_keeps_grass_edits_when_entering_wheat_from_legacy():
+    model = _build('python', fuel_type=np.array([14, 15]), ffmc=90., bui=80.,
+                   cheney_mf_override=8., gcf=np.array([85., 80.]))
+    model.gcf[1] = 40.
+    model.fuel_type = np.array([14, 32])
+    np.testing.assert_allclose(model.gcf, [85., 40.])
+    model.fuel_type = np.array([14, 15])
+    model.gcf[0] = 50.
+    model.fuel_type = np.array([14, 32])
+    np.testing.assert_allclose(model.gcf, [50., 40.])
+
+
+def test_python_keeps_an_inplace_firebreak_when_switching_to_wheat():
+    model = _build('python', fuel_type=14, ffmc=90., bui=80., cheney_mf_override=8.)
+    model.gfl[0] = 0.
+    model.fuel_type = 30
+    assert model.runFBP()[2] == 0.
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
 def test_python_inplace_moisture_edit_checks_weather_fallback():
     model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=np.array([8., 8.]))
     model.cheney_mf_override[0] = np.nan
