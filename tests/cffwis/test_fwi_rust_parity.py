@@ -6,10 +6,52 @@ import warnings
 import numpy as np
 import pytest
 
+from cffdrs import _backend
 from cffdrs.cffwis import python as reference
 
 
 # ---- array and dtype contracts ----
+@pytest.mark.parametrize("module", ["cffdrs.cffwis.rust", "cffdrs.cffwis"])
+@pytest.mark.parametrize("args", [
+    pytest.param((30., 20., 40., 0., 7, np.array([-45., 45.]), True), id="latitude"),
+    pytest.param((30., np.array([20., 22.]), 40., 0., 7), id="temperature"),
+    pytest.param((30., 20., np.array([40., 30.]), 0., 7), id="humidity"),
+    pytest.param((np.array([30., 30.]), 20., 40., 0., 7, np.array([[-45., 45.]]), True),
+                 id="extra-axis"),
+    pytest.param((np.array(30.), 20., 40., np.array(0.), 7), id="zero-dimensional-wet-phase"),
+    pytest.param((30., np.array([20., 22.]), np.array([40., 30., 40.]), 0., 7),
+                 id="incompatible-dry-inputs"),
+    pytest.param((np.array([30., 30., 30.]), np.array([20., 22.]), 40., 0., 7),
+                 id="incompatible-wet-and-dry"),
+])
+def test_daily_dmc_rejects_incompatible_drying_shape(module, args, monkeypatch):
+    monkeypatch.setattr(_backend, "_engine", None)
+    assert _backend.get_engine().name == "rust"
+    implementation = importlib.import_module(module)
+    with pytest.raises(ValueError) as expected:
+        reference.dailyDMC(*args)
+    with pytest.raises(ValueError) as actual:
+        implementation.dailyDMC(*args)
+    assert str(actual.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("args", [
+    pytest.param((np.array([[30.], [40.]]), 20., np.array([[40., np.nan, 45.]]),
+                  np.array([[0., 2., 0.]]), 7, np.array([[-45., 0., 45.]]), True), id="masked-grid"),
+    pytest.param((30., 20., 40., 0., 7, np.array([[-45., 45.]]), False), id="unused-latitude"),
+    pytest.param((30., np.array([np.nan, np.nan]), 40., 0., 7, np.array([-45., 45.]), True),
+                 id="all-missing"),
+    pytest.param((np.array(30.), np.array(20.), np.array(40.), np.array(0.), 7), id="zero-dimensional"),
+])
+def test_daily_dmc_supported_broadcast_shapes(args):
+    native = importlib.import_module("cffdrs.cffwis.rust")
+    expected = reference.dailyDMC(*args)
+    actual = native.dailyDMC(*args)
+    assert type(actual) is type(expected)
+    assert np.shape(actual) == np.shape(expected)
+    np.testing.assert_allclose(actual, expected, rtol=1e-9)
+
+
 @pytest.mark.parametrize("name,values", [
     ("dailyDC", (0.91710526, 4.6081853, 4.64544)),
     ("dailyDC", (1.3787576, 22.202812, 6.9917464)),
@@ -91,6 +133,23 @@ def test_low_precision_clipping_and_masks():
 
 
 # ---- error policy ----
+@pytest.mark.parametrize("dtype", [np.float16, np.float32])
+def test_daily_fwi_normal_grid_keeps_warning_behavior(dtype):
+    native = importlib.import_module("cffdrs.cffwis.rust")
+    args = (np.array([12], dtype=dtype), np.array([25], dtype=dtype))
+    results = []
+    messages = []
+    for backend in (reference, native):
+        with np.errstate(all="warn"), warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always", RuntimeWarning)
+            results.append(backend.dailyFWI(*args))
+        messages.append([str(item.message) for item in captured if issubclass(item.category, RuntimeWarning)])
+    expected, actual = results
+    assert messages[1] == messages[0]
+    assert actual.dtype == expected.dtype
+    np.testing.assert_allclose(actual, expected, rtol=8 * np.finfo(expected.dtype).eps)
+
+
 @pytest.mark.parametrize("name,args,policy", [
     ("dailyBUI", (1.e200, 1.e200), {"over": "raise"}),
     ("dailyDC", (1.e7, 20., 0., 7), {"over": "raise", "divide": "raise"}),

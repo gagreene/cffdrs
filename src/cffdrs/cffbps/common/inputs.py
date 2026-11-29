@@ -297,6 +297,11 @@ def normalize_model_input(name: str, value):
         return np.absolute(value)
     if name == 'gcf':
         return mask.where(value == 0, 0.1, value)
+    if name in NORMALISED_INPUTS and name != 'slope':
+        # The former masked where operations promoted against a default
+        # integer. Preserve NumPy's scalar promotion for that operand.
+        alternate = np.asarray(270 if name == 'aspect' else 0)
+        return value.astype(np.result_type(np.asarray(value), alternate), copy=False)
     return value
 
 

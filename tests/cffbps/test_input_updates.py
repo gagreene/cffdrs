@@ -132,6 +132,58 @@ def test_setparams_range_error_keeps_inputs_and_existing_results(make):
     np.testing.assert_array_equal(model.getParams(['ws', 'ffmc', 'hros']), before)
 
 
+@pytest.mark.parametrize('wind', [33.0, -5.0])
+@pytest.mark.parametrize(
+    'name, value, error_type, rust_only',
+    [
+        pytest.param('hros', np.ones(3), ValueError, True, id='injected-shape'),
+        pytest.param('hros', 'invalid', TypeError, False, id='injected-type'),
+        pytest.param('percentile_growth', 'x', TypeError, True, id='percentile-type'),
+        pytest.param('percentile_growth', '75', TypeError, True, id='percentile-text-number'),
+    ],
+)
+def test_invalid_non_range_field_leaves_batch_unapplied(make, wind, name, value, error_type, rust_only):
+    model = make(fuel_type=np.array([2, 2]), ws=10.0, out_of_range='clip')
+    if rust_only and not hasattr(model, 'set'):
+        pytest.skip('Python accepts these input types or shapes')
+    before = model.getParams(['ws', 'hros'])
+
+    with warnings.catch_warnings(record=True) as caught, pytest.raises(error_type):
+        warnings.simplefilter('always')
+        model.setParams({name: value, 'ws': wind})
+
+    assert not any(isinstance(item.message, InputRangeWarning) for item in caught)
+    for current, original in zip(model.getParams(['ws', 'hros']), before, strict=True):
+        np.testing.assert_array_equal(current, original)
+
+
+@pytest.mark.parametrize('percentile', [None, np.float32(75.0)])
+def test_valid_batch_preserves_injection_dtype_and_original_percentile(make, percentile):
+    model = make(fuel_type=np.array([2, 2]), ws=10.0)
+    injected = np.array([1.5, 2.5], dtype=np.float32)
+
+    model.setParams({'hros': injected, 'percentile_growth': percentile, 'ws': 33.0,
+                     'unknown_fbp_field': 'ignored'})
+
+    [result] = model.getParams(['hros'])
+    np.testing.assert_array_equal(result, injected)
+    assert result.dtype == injected.dtype
+    assert model.percentile_growth is percentile
+    assert np.all(model.getParams(['ws'])[0] == 33.0)
+
+
+def test_python_batch_retains_permissive_injected_shape_and_percentile_assignment(make):
+    model = make(fuel_type=np.array([2, 2]), ws=10.0)
+    if hasattr(model, 'set'):
+        pytest.skip('Python facade compatibility')
+
+    model.setParams({'hros': np.ones(3), 'percentile_growth': '75', 'ws': 33.0})
+
+    np.testing.assert_array_equal(model.getParams(['hros'])[0], [1.0, 1.0, 1.0])
+    assert model.percentile_growth == '75'
+    assert np.all(model.getParams(['ws'])[0] == 33.0)
+
+
 # ---- flat aspect ----
 @pytest.mark.parametrize('staged', [False, True])
 def test_python_flat_aspect_ignores_the_supplied_slope(staged):

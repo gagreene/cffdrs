@@ -17,7 +17,7 @@ from . import _precision
 _STOCK_LAWSON_DIGEST = "9ec1e2525a2d4393a3202cf2e5ac7a351272fa1e54e1456e2b6c6f1dadb57dd2"
 
 
-def _calculate(operation, inputs):
+def _calculate(operation, inputs, *, original_args=()):
     if inputs.missing is not None:
         return inputs.missing
 
@@ -44,6 +44,10 @@ def _calculate(operation, inputs):
         if operation == "daily_dc":
             _check_dc(values[0], values[2])
         elif operation == "daily_dmc":
+            if not _dmc_drying_fits(inputs):
+                # Let NumPy raise at the original failing operation, with its
+                # usual message and floating-point error order.
+                return reference.dailyDMC(*original_args)
             # NumPy chooses the log precision from the DMC dtype, including
             # float16 for int8/uint8. The reference suppresses RuntimeWarning here.
             with warnings.catch_warnings():
@@ -149,7 +153,7 @@ def _check_ffmc(values, *, hourly):
 def _check_fwi(isi, bui):
     # Preserve NumPy's order of global policy changes, including the state at
     # the point where an exception interrupts its evaluation of an unused arm.
-    if _strict_errors() or np.any(isi.data < 0) or np.any(np.abs(isi.data) > 1e300):
+    if _strict_errors() or np.any(isi.data < 0) or np.any(np.abs(isi.data) > np.float64(1e300)):
         np.seterr(over="ignore")
         fuel = np.ma.where(bui <= 80, 0.626 * (bui ** 0.809) + 2, 1000 / (25 + 108.64 * np.exp(-0.023 * bui)))
         np.seterr(over="warn")
@@ -157,6 +161,17 @@ def _check_fwi(isi, bui):
         np.seterr(divide="ignore")
         np.log(intensity)
         np.seterr(divide="warn")
+
+
+def _dmc_drying_fits(inputs):
+    # The reference adds the drying rate in place to the prior/precipitation grid.
+    prior, temp, rh, precip, lat = inputs.values
+    wet_shapes = (prior.shape, precip.shape)
+    dry_shapes = (temp.shape, rh.shape, lat.shape if inputs.options[1] else ())
+    try:
+        return np.broadcast_shapes(*wet_shapes, *dry_shapes) == np.broadcast_shapes(*wet_shapes)
+    except ValueError:
+        return False
 
 
 def _require_stock_lawson():
@@ -220,8 +235,9 @@ def dailyDMC(
         lat: int | float | np.ndarray = 49.0,
         lat_adjust: bool = False
 ) -> float | np.ndarray:
-    inputs = _inputs.daily_dmc(dmc0, temp, rh, precip, month, lat, lat_adjust)
-    return _calculate("daily_dmc", inputs)
+    args = (dmc0, temp, rh, precip, month, lat, lat_adjust)
+    inputs = _inputs.daily_dmc(*args)
+    return _calculate("daily_dmc", inputs, original_args=args)
 
 
 @wrap_backend_function(reference.dailyDSR)

@@ -94,6 +94,40 @@ def test_initialize_default_error_reports_signed_longitude(backend):
     assert error.indices == ((),)
 
 
+# ---- dtypes ----
+@pytest.mark.parametrize('dtype', [np.float32, np.int16, np.uint8])
+def test_valid_grid_inputs_keep_previous_output_dtype(backend, dtype):
+    model_type, selection = backend
+    model = model_type()
+    fields = ['ws', 'ffmc', 'bui']
+    values = np.array([[12, 25]], dtype=dtype)
+    model.initialize(**(_BASE | dict.fromkeys(fields, values) | {'out_request': fields}), **selection)
+    initial = model.runFBP()
+    updated = values + 1
+    model.setParams(dict.fromkeys(fields, updated))
+
+    for supplied, outputs in ((values, initial), (updated, model.runFBP())):
+        expected_dtype = np.ma.where(supplied < 0, 0, supplied).dtype
+        for result in outputs:
+            assert result.dtype == expected_dtype
+            np.testing.assert_array_equal(result, supplied)
+
+
+def test_rust_masked_integer_wind_keeps_previous_export():
+    rust = pytest.importorskip('cffdrs.cffbps.rust')
+    supplied = np.ma.array([[30, 70]], dtype=np.int16, mask=[[False, True]])
+    expected_dtype = np.ma.where(supplied < 0, 0, supplied).dtype
+    model = rust.FBP()
+    model.initialize(**(_BASE | {'ws': supplied, 'out_request': ['ws']}))
+
+    with np.errstate(invalid='ignore'):
+        expected = np.array([[30.0, np.nan]]).astype(expected_dtype)
+        actual, = model.runFBP()
+
+    assert actual.dtype == expected_dtype
+    np.testing.assert_array_equal(actual, expected)
+
+
 # ---- lifecycle ----
 def test_range_error_during_reinitialize_preserves_existing_model(backend):
     model_type, selection = backend

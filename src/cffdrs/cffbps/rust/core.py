@@ -55,6 +55,19 @@ def _percentile(value):
     return 50 if value is None else value
 
 
+def _prepare_percentile(value):
+    """Preflight the native float protocol, including its rejection of textual numbers."""
+    value = _percentile(value)
+    if isinstance(value, float):
+        return float.__float__(value)
+    if not (hasattr(type(value), '__float__') or hasattr(type(value), '__index__')):
+        raise TypeError(f"argument 'value': must be real number, not {type(value).__name__}")
+    try:
+        return float(value)
+    except TypeError as error:
+        raise TypeError(f"argument 'value': {error}") from error
+
+
 def _stage_method(name):
     def method(self):
         self._stage(name)
@@ -121,6 +134,12 @@ class FBP:
             value = inputs.apply_fuel_mask(value, fuel_mask)
         return self._boundary(value, shape)
 
+    def _prepare_injection(self, name, value):
+        self._require()
+        supplied = inputs.coerce_input(name, value).copy()
+        field = _ALIASES.get(name, name)
+        return field, supplied, self._boundary(supplied, self._grid.shape)
+
     def _require(self):
         if self._grid is None:
             raise ValueError('FBP class must be initialized before running calculations. Call "initialize" first.')
@@ -133,6 +152,12 @@ class FBP:
         # A finite native projection despite a missing aspect means the
         # wind stage selected the flat-ground path with valid inputs.
         return self._scalar_masks.fields['aspect'] and not np.isnan(self._grid.get('wsy').item())
+
+    def _set_prepared_injection(self, field, supplied, boundary):
+        self._grid.set(field, boundary)
+        if self._scalar_masks is not None:
+            self._scalar_masks.set(field, supplied)
+        self._injected[field] = supplied
 
     def _set_prepared_override(self, name, raw, supplied, boundary):
         self._grid.set_override(name, boundary)
@@ -379,12 +404,7 @@ class FBP:
         elif name in _INPUTS:
             self._update_inputs({name: value})
         else:
-            arr = inputs.coerce_input(name, value)
-            field = _ALIASES.get(name, name)
-            self._grid.set(field, self._boundary(arr, self._grid.shape))
-            if self._scalar_masks is not None:
-                self._scalar_masks.set(field, arr)
-            self._injected[field] = arr.copy()
+            self._set_prepared_injection(*self._prepare_injection(name, value))
 
     def set_fuel(self, value):
         self._update_inputs({'fuel_type': value})
@@ -410,13 +430,27 @@ class FBP:
     def setParams(self, set_dict):
         overrides = inputs.verify_parameter_updates(set_dict)
         input_updates = {name: value for name, value in set_dict.items() if name in _INPUTS or name == 'fuel_type'}
+        injections = {
+            name: self._prepare_injection(name, value)
+            for name, value in set_dict.items()
+            if name in _SETTABLE and name not in input_updates and name not in overrides
+        }
+        native_percentile = None
+        if 'percentile_growth' in set_dict:
+            self._require()
+            native_percentile = _prepare_percentile(set_dict['percentile_growth'])
         prepared_overrides = self._update_inputs(input_updates, overrides) if input_updates or overrides else {}
         # An explicit fme goes last so it wins over the one derived from a supplied fmc in this call.
         for name, value in sorted(set_dict.items(), key=lambda item: item[0] == 'fme'):
             if name in overrides:
                 self._set_prepared_override(name, *prepared_overrides[name])
-            elif name not in input_updates and (name in _SETTABLE or name in ('wx_date', 'percentile_growth')):
-                self.set(name, value)
+            elif name in injections:
+                self._set_prepared_injection(*injections[name])
+            elif name == 'wx_date':
+                self.set_param(name, value)
+            elif name == 'percentile_growth':
+                self._grid.set_param(name, native_percentile)
+                object.__setattr__(self, name, value)
 
 
 for _name in (
@@ -425,6 +459,5 @@ for _name in (
         'calcRosPercentileGrowth calcCFB calcAccelParam calcFireType calcCFC calcTFC '
         'calcHFI calcFireIntensityClass').split():
     setattr(FBP, _name, _stage_method(_name))
-
 
 

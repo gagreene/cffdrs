@@ -1179,21 +1179,23 @@ class FBP:
         overrides = inputs.verify_parameter_updates(set_dict)
         input_updates = {name: value for name, value in set_dict.items()
                          if name in inputs.MODEL_INPUTS or name == 'fuel_type'}
-        prepared_overrides = self._update_inputs(input_updates, overrides) if input_updates or overrides else {}
-        # An explicit fme goes last so it wins over the one derived from a supplied fmc in this call.
-        for key, value in sorted(set_dict.items(), key=lambda item: item[0] == 'fme'):
+        prepared_values = {}
+        for key, value in set_dict.items():
             if key in input_updates or not hasattr(self, key):
                 continue
+            if key in overrides or key in ('wx_date', 'percentile_growth'):
+                prepared_values[key] = value
+            elif isinstance(value, np.ndarray):
+                prepared_values[key] = mask.array(value, mask=np.isnan(value))
+            else:
+                prepared_values[key] = mask.array([value], mask=np.isnan([value]))
+        prepared_overrides = self._update_inputs(input_updates, overrides) if input_updates or overrides else {}
+        # An explicit fme goes last so it wins over the one derived from a supplied fmc in this call.
+        for key, value in sorted(prepared_values.items(), key=lambda item: item[0] == 'fme'):
             if key in overrides:
                 self._set_prepared_override(key, *prepared_overrides[key])
-            elif key == 'wx_date':
-                self.wx_date = inputs.validate_wx_date(value)
-            elif key == 'percentile_growth':
-                self.percentile_growth = value
-            elif isinstance(value, np.ndarray):
-                setattr(self, key, mask.array(value, mask=np.isnan(value)))
             else:
-                setattr(self, key, mask.array([value], mask=np.isnan([value])))
+                setattr(self, key, value)
         return
 
     @property
