@@ -143,7 +143,7 @@ class FBP:
     def _scalar_wind_ignores_aspect(self):
         # A finite native projection despite a missing aspect means the
         # wind stage selected the flat-ground path with valid inputs.
-        return self._scalar_masks.fields['aspect'] and np.isfinite(self._grid.get('wsy').item())
+        return self._scalar_masks.fields['aspect'] and not np.isnan(self._grid.get('wsy').item())
 
     def _stage(self, name):
         self._require()

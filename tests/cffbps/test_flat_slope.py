@@ -50,17 +50,18 @@ def test_flat_invalid_moisture_keeps_the_aspect_mask(backend_fbp, field, value):
     assert all(type(output) is float for output in result)
 
 
-@pytest.mark.parametrize(('route', 'fuel', 'bui'), [
-    ('fused', 2, 0.0), ('fused', 9, 40.0),
-    ('staged', 2, 0.0), ('staged', 9, 40.0), ('injected_sf', 2, 0.0),
+@pytest.mark.parametrize(('route', 'fuel', 'bui', 'ws'), [
+    ('fused', 2, 0.0, 20.125), ('fused', 9, 40.0, 20.125), ('fused', 9, 40.0, np.inf),
+    ('staged', 2, 0.0, 20.125), ('staged', 9, 40.0, 20.125), ('staged', 9, 40.0, np.inf),
+    ('injected_sf', 2, 0.0, 20.125),
 ])
-def test_flat_no_spread_keeps_its_intensity_class(backend_fbp, fuel, bui, route):
+def test_flat_no_spread_keeps_its_intensity_class(backend_fbp, fuel, bui, route, ws):
     for aspect in (137.0, np.nan):
         fbp = backend_fbp()
         fields = ['hfi', 'fi_class']
         fbp.initialize(
             **(BASE | {'fuel_type': fuel, 'bui': bui}),
-            ffmc=90.0, slope=0.0, aspect=aspect, ws=20.125, wd=14.0, out_request=fields,
+            ffmc=90.0, slope=0.0, aspect=aspect, ws=ws, wd=14.0, out_request=fields,
         )
         if route == 'fused':
             hfi, fi_class = fbp.runFBP()
