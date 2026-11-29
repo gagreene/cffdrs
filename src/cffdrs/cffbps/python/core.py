@@ -20,6 +20,7 @@ from .equations import foliar_moisture as fm_eq
 from .equations import growth as growth_eq
 from .equations import ros as ros_eq
 from .equations import slope_wind as sw_eq
+from .equations import wheat
 
 
 class _Normalised:
@@ -78,10 +79,15 @@ class FBP:
     lat = _Input()
     long = _Input()
     elevation = _Input()
+    temp = _Input()
+    rh = _Input()
+    cheney_mf_override = _Input()
 
     def __init__(self):
         # The inputs as given (before the fuel mask); the model uses them with the fuel mask applied
         self._raw = {}
+        self._wheat_cells = None
+        self._wheat_warned = False
         self.fuel_type = None
 
         # Explicit d0/dj overrides, their computed results and the foliar moisture result cache
@@ -229,6 +235,12 @@ class FBP:
         if name == 'fuel_type' and getattr(self, 'initialized', False):
             self._update_inputs({name: value})
         else:
+            if name == 'hros' and self._wheat_cells is not None and self.initialized:
+                load, _, _ = self._wheat_load_curing()
+                selected = self._wheat_cells
+                proposed = mask.masked_invalid(mask.asarray(value, dtype=float))
+                head = mask.where(load == 0, 0., mask.masked_where(proposed < 0, proposed))
+                value = mask.where(selected, head, value)
             object.__setattr__(self, name, value)
 
     def _bind_templates(self) -> None:
@@ -381,10 +393,16 @@ class FBP:
         prepared_overrides = inputs.prepare_override_updates(
             overrides, self._raw, prepared.fuel_mask, refresh=prepared.refresh_overrides)
         inputs.warn_input_range_clips(prepared.range_clips)
+        next_fuel = self.fuel_type if prepared.fuel is None else prepared.fuel[0]
+        next_raw = self._raw | prepared.raw
+        inputs.warn_wheat_inputs(next_fuel, next_raw, self.ref_array.shape)
         if prepared.fuel is not None:
             fuel, self.ftypes = prepared.fuel
             object.__setattr__(self, 'fuel_type', fuel)
+            cells = inputs.wheat_selection(fuel)
+            self._wheat_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
         self._raw.update(prepared.raw)
+        self._wheat_warned = True
         for name, value in prepared.values.items():
             if name in ('wd', 'aspect'):
                 setattr(self, '_' + name + '_in', value)
@@ -395,6 +413,13 @@ class FBP:
             if name not in overrides:
                 self._set_prepared_override(name, raw, supplied)
         return prepared_overrides
+
+    def _wheat_load_curing(self):
+        return inputs.wheat_load_curing(
+            self.fuel_type, self._raw | {'gfl': self.gfl, 'gcf': self.gcf}, self.ref_array.shape)
+
+    def _wheat_moisture(self):
+        return wheat.resolve_moisture(self.temp, self.rh, self.cheney_mf_override)
 
     @property
     def aspect(self):
@@ -500,6 +525,9 @@ class FBP:
         :return: None
         """
         self.fi_class = behavior_eq.calc_fire_intensity_class(hfi=self.hfi)
+        if self._wheat_cells is not None:
+            fi_class = mask.filled(self.fi_class, -99)
+            self.fi_class = mask.where(self._wheat_cells, fi_class, self.fi_class)
         return
 
     def calcFireType(self) -> None:
@@ -509,6 +537,9 @@ class FBP:
         :return: None
         """
         self.fire_type = behavior_eq.calc_fire_type(fuel_type=self.fuel_type, cfb=self.cfb)
+        if self._wheat_cells is not None:
+            positive = mask.filled(np.isfinite(self.hros) & (self.hros > 0), False)
+            self.fire_type = mask.where(self._wheat_cells, positive.astype(int), self.fire_type)
         return
 
     def calcFMC(self,
@@ -552,6 +583,10 @@ class FBP:
         :returns: None
         """
         self.hfi = behavior_eq.calc_hfi(hros=self.hros, tfc=self.tfc)
+        if self._wheat_cells is not None:
+            intensity = self.hros * self.tfc * wheat.heat_yield(self._wheat_moisture()) / 60.
+            intensity = mask.where(self.hros == 0, 0., intensity)
+            self.hfi = mask.where(self._wheat_cells, intensity, self.hfi)
         return
 
     def calcISI_RSI_BE(self) -> None:
@@ -570,6 +605,30 @@ class FBP:
         # ISIRSIBEResult field names match the facade attribute names by contract.
         for key, value in result._asdict().items():
             setattr(self, key, value)
+        if self._wheat_cells is not None:
+            if not self._wheat_warned:
+                inputs.warn_wheat_inputs(self.fuel_type, self._raw, self.ref_array.shape)
+                self._wheat_warned = True
+            _, curing, _ = self._wheat_load_curing()
+            cells = self._wheat_cells
+            shape = cells.shape
+            fuel = np.broadcast_to(self.fuel_type.data, shape)[cells]
+            def selected(value):
+                data = mask.asarray(value, dtype=float).filled(np.nan)
+                return np.broadcast_to(data, shape)[cells]
+            speed, bearing = wheat.effective_wind(
+                fuel, selected(self.ws), selected(self._wd_in), selected(self.slope),
+                selected(self._aspect_in), selected(self._wheat_moisture()), selected(curing),
+            )
+            self.wsv = mask.array(np.broadcast_to(self.wsv.data, shape),
+                                  mask=np.broadcast_to(mask.getmaskarray(self.wsv), shape), copy=True)
+            self.raz = mask.array(np.broadcast_to(self.raz.data, shape),
+                                  mask=np.broadcast_to(mask.getmaskarray(self.raz), shape), copy=True)
+            self.wsv[cells], self.raz[cells] = speed, bearing
+            for name in constants.WHEAT_MISSING_OUTPUTS:
+                if name not in ('ffc', 'wfc'):
+                    attr = 'bfW' if name == 'bfw' else name
+                    setattr(self, attr, mask.where(cells, mask.masked, getattr(self, attr)))
         return
 
     def calcISZ(self) -> None:
@@ -606,6 +665,18 @@ class FBP:
             rsi=self.rsi, brsi=self.brsi, be=self.be,
             fuel_type=self.fuel_type, bui=self.bui, sros=self.sros,
         )
+        if self._wheat_cells is not None:
+            cells = self._wheat_cells
+            shape = cells.shape
+            load, curing, _ = self._wheat_load_curing()
+            fuel = np.broadcast_to(self.fuel_type.data, shape)[cells]
+            speed = self.wsv[cells]
+            moisture = np.broadcast_to(self._wheat_moisture().filled(np.nan), shape)[cells]
+            curing = np.broadcast_to(mask.asarray(curing, dtype=float).filled(np.nan), shape)[cells]
+            head, back = wheat.spread_rates(fuel, speed, moisture, curing)
+            self.hros[cells] = mask.where(load[cells] == 0, 0., head)
+            self.bros[cells] = mask.where(load[cells] == 0, 0., back)
+            self.sros[cells] = self.hros[cells]
         return
 
     def calcRosPercentileGrowth(self) -> None:
@@ -634,6 +705,8 @@ class FBP:
         :return: None
         """
         self.rso = crown_eq.calc_rso(sfc=self.sfc, csfi=self.csfi)
+        if self._wheat_cells is not None:
+            self.rso = mask.where(self._wheat_cells, 0., self.rso)
         return
 
     def calcSF(self) -> None:
@@ -654,6 +727,9 @@ class FBP:
             fuel_type=self.fuel_type, ffmc=self.ffmc, bui=self.bui,
             pc=self.pc, gfl=self.gfl, ref_array=self.ref_array,
         )
+        if self._wheat_cells is not None:
+            load, _, _ = self._wheat_load_curing()
+            self.sfc = mask.where(self._wheat_cells, load, self.sfc)
         return
 
     def calcTFC(self) -> None:
@@ -668,6 +744,12 @@ class FBP:
         """
         self.ffc, self.wfc, self.sfc, self.cfc = consumption_eq.zero_without_spread(
             hros=self.hros, values=(self.ffc, self.wfc, self.sfc, self.cfc))
+        if self._wheat_cells is not None:
+            load, _, _ = self._wheat_load_curing()
+            self.sfc = mask.where(self._wheat_cells, mask.where(self.hros == 0, 0., load), self.sfc)
+            self.cfc = mask.where(self._wheat_cells, 0., self.cfc)
+            self.ffc = mask.where(self._wheat_cells, mask.masked, self.ffc)
+            self.wfc = mask.where(self._wheat_cells, mask.masked, self.wfc)
         self.tfc = consumption_eq.calc_tfc(sfc=self.sfc, cfc=self.cfc)
         return
 
@@ -825,6 +907,9 @@ class FBP:
                 for var in out_request
             ]
         else:
+            if self._wheat_cells is not None:
+                return [np.nan if fbp_params.get(var) is None or mask.is_masked(fbp_params[var])
+                        else fbp_params[var].item() for var in out_request]
             # Explicit missing dates must stay missing in scalar FMC exports (D15).
             for name in ('d0', 'dj', 'fmc', 'fme'):
                 value = fbp_params[name]
@@ -854,15 +939,15 @@ class FBP:
                    bui: float | int | np.ndarray | None = None,
                    pc: float | int | np.ndarray | None = 50,
                    pdf: float | int | np.ndarray | None = 35,
-                   gfl: float | int | np.ndarray | None = 0.35,
-                   gcf: float | int | np.ndarray | None = 80,
+                   gfl: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
+                   gcf: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
                    d0: int | None = None,
                    dj: int | None = None,
                    out_request: list | tuple | None = None,
                    convert_fuel_type_codes: bool | None = False,
                    percentile_growth: float | int | None = 50,
                    fmc: float | int | np.ndarray | None = None, *,
-                   out_of_range: str = 'error') -> None:
+                   out_of_range: str = 'error', temp=None, rh=None, cheney_mf_override=None) -> None:
         """
         Initialize the FBP object with the provided parameters.
 
@@ -1009,8 +1094,10 @@ class FBP:
             slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui,
             pc=pc, pdf=pdf, gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc,
             out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes, out_of_range=out_of_range,
+            temp=temp, rh=rh, cheney_mf_override=cheney_mf_override,
         )
         inputs.warn_input_range_clips(prepared.range_clips)
+        inputs.warn_wheat_inputs(prepared.verified.fuel_type, prepared.raw, prepared.ref_array.shape)
         self._range_policy = prepared.range_policy
         self.return_array = prepared.return_array
         self.ref_array = prepared.ref_array
@@ -1025,6 +1112,11 @@ class FBP:
             else:
                 object.__setattr__(self, key, value)
         self._raw = dict(prepared.raw)
+        for name in inputs.WHEAT_WEATHER:
+            setattr(self, '_' + name, self._raw[name])
+        cells = inputs.wheat_selection(self.fuel_type)
+        self._wheat_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
+        self._wheat_warned = False
         self._wd_inv = self._aspect_inv = None
         self.wx_date = wx_date
         self.out_request = out_request
@@ -1065,6 +1157,7 @@ class FBP:
             raise ValueError('FBP class must be initialized before running calculations. Call "initialize" first.')
         self._wd_inv = self._aspect_inv = None
         self._d0_res = self._dj_res = self._fmc_res = None
+        self._wheat_warned = False
         self._bind_templates()
 
     def runFBP(self, block: np.ndarray | None = None) -> list:
@@ -1178,7 +1271,7 @@ class FBP:
         """
         overrides = inputs.verify_parameter_updates(set_dict)
         input_updates = {name: value for name, value in set_dict.items()
-                         if name in inputs.MODEL_INPUTS or name == 'fuel_type'}
+                         if name in (*inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER, 'fuel_type')}
         prepared_values = {}
         for key, value in set_dict.items():
             if key in input_updates or not hasattr(self, key):

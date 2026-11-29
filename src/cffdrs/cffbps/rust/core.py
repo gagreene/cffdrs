@@ -20,7 +20,7 @@ except (ImportError, OSError) as error:
     raise ImportError('Rust FBP requires the cffdrs extension: install with pip install cffdrs-fire '
                       'or build the checkout with uv sync --extra test --extra dev') from error
 
-_INPUTS = inputs.MODEL_INPUTS
+_INPUTS = (*inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER)
 _ALIASES = {'bfW': 'bfw', 'accel_param': 'accel'}
 _INTERNAL = {'isz', 'brsi', 'c6_blend_cfb', 'c6_blend_cfc', 'percentile_cfb',
              'percentile_bros_cfb', 'bros_cfb'}
@@ -127,9 +127,17 @@ class FBP:
             raise ValueError(f'fuel_type shape {arr.shape} != grid shape {shape}')
         return arr
 
+    @staticmethod
+    def _grass_input(name, raw, fuel):
+        if raw.get(f'{name}_omitted'):
+            return None
+        value = raw[name]
+        if raw.get(f'{name}_scalar_nan'):
+            return np.ma.where(inputs.wheat_selection(fuel), np.nan, value)
+        return value
+
     def _input_boundary(self, name, value, shape, fuel_mask):
-        # The facade owns hidden payloads. The native grid gets missing cells so its
-        # checked fuel setter can expose the new codes before receiving corrected inputs.
+        # Hidden values are kept in the facade and restored on fuel replacement.
         if name not in inputs.FUEL_MASKED_NAMES:
             value = inputs.apply_fuel_mask(value, fuel_mask)
         return self._boundary(value, shape)
@@ -205,6 +213,9 @@ class FBP:
         self._require()
         if self._accel_fused:
             self._grid.run_stage(name)  # raises the native AfterFused error
+        if name == 'calcISI_RSI_BE' and not self._wheat_warned:
+            inputs.warn_wheat_inputs(self._fuel, self._raw, self._grid.shape or (1,))
+            self._wheat_warned = True
         masks = self._scalar_masks
         if name == 'calcAccelParam' and np.ma.getmaskarray(self._fuel).any():
             codes = np.broadcast_to(self._fuel.data, self._grid.shape or (1,))
@@ -238,9 +249,15 @@ class FBP:
         prepared = inputs.prepare_input_updates(
             updates, self._raw, self._fuel, shape=shape, range_policy=self._range_policy,
             convert_fuel_type_codes=self.convert_fuel_type_codes, fixed_shape=True)
-        native_values = {name: self._input_boundary(name, value, shape, prepared.fuel_mask)
-                         for name, value in prepared.values.items()}
         fuel = prepared.fuel[0] if prepared.fuel is not None else None
+        next_fuel = self._fuel if fuel is None else fuel
+        raw = self._raw | prepared.raw
+        values = prepared.values.copy()
+        for name in ('gfl', 'gcf'):
+            if name in values or fuel is not None:
+                values[name] = self._grass_input(name, raw, next_fuel)
+        native_values = {name: self._input_boundary(name, value, shape, prepared.fuel_mask)
+                         for name, value in values.items()}
         native_fuel = self._fuel_boundary(fuel, shape) if fuel is not None else None
         masked_overrides = inputs.prepare_override_updates(
             overrides, self._raw, prepared.fuel_mask, refresh=prepared.refresh_overrides)
@@ -249,13 +266,16 @@ class FBP:
         inputs.warn_input_range_clips(prepared.range_clips)
         warned = (self._prepare_dj_warnings(warning_updates, prepared_overrides)
                   if warning_updates is not None else None)
+        inputs.warn_wheat_inputs(next_fuel, raw, shape or (1,))
+        if native_fuel is not None or native_values:
+            self._grid.apply_inputs(native_fuel, native_values)
+        self._wheat_warned = True
         if fuel is not None:
-            self._grid.set_fuel(native_fuel)
             self._fuel = fuel.copy()
+            self._has_wheat = inputs.wheat_selection(fuel).any()
             if self._scalar_masks is not None:
                 self._scalar_masks.set('fuel_type', fuel)
         for name, value in prepared.values.items():
-            self._grid.set(name, native_values[name])
             self._inputs[name] = value
             if self._scalar_masks is not None:
                 self._scalar_masks.set(name, value)
@@ -333,7 +353,7 @@ class FBP:
                     dtype = supplied.dtype
             elif name == 'dj' and self._overrides['dj'] is None and self._fmc_done:
                 result = np.nan_to_num(result, nan=0.)
-            if name in self._injected:
+            if name in self._injected and not (self._has_wheat and name == 'hros'):
                 supplied = self._injected[name]
                 dtype = supplied.dtype
                 if not self.return_array and np.ma.getmaskarray(supplied).any():
@@ -345,21 +365,22 @@ class FBP:
                 result = np.where(fuel_mask & np.isin(fuel_data, self._accel_fuel.compressed())
                                   & np.isin(fuel_data, range(1, 19))
                                   & ~np.isin(fuel_data, open_fuel_types), np.nan, result)
-            if self._scalar_masks is not None:
+            if self._scalar_masks is not None and not self._has_wheat:
                 result, dtype = self._scalar_masks.export(name, result, dtype)
             results.append(finish(name, result, not self.return_array, dtype=dtype))
         return results
 
     def initialize(self, fuel_type=None, wx_date=None, lat=None, long=None, elevation=None,
                    slope=None, aspect=None, ws=None, wd=None, ffmc=None, bui=None,
-                   pc=50, pdf=35, gfl=0.35, gcf=80, d0=None, dj=None, out_request=None,
+                   pc=50, pdf=35, gfl=inputs.OMITTED, gcf=inputs.OMITTED, d0=None, dj=None, out_request=None,
                    convert_fuel_type_codes=False, percentile_growth=50, threads=1, fmc=None, *,
-                   out_of_range='error'):
+                   out_of_range='error', temp=None, rh=None, cheney_mf_override=None):
         prepared = inputs.prepare_inputs(
             fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
             slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf,
             gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
-            convert_fuel_type_codes=convert_fuel_type_codes, out_of_range=out_of_range, copy_inputs=True)
+            convert_fuel_type_codes=convert_fuel_type_codes, out_of_range=out_of_range, copy_inputs=True,
+            temp=temp, rh=rh, cheney_mf_override=cheney_mf_override)
         verified = prepared.verified
         request = _DEFAULT.copy() if out_request is None else list(out_request)
         unknown = [name for name in request if name not in valid_outputs]
@@ -367,7 +388,11 @@ class FBP:
             raise ValueError(f'Invalid out_request values: {unknown}. Valid values are: {sorted(valid_outputs)}')
         shape = prepared.ref_array.shape if prepared.return_array else ()
         fuel_mask = inputs.fuel_mask_of(verified.fuel_type)
-        values = {name: self._input_boundary(name, getattr(verified, name), shape, fuel_mask) for name in _INPUTS}
+        model_inputs = {name: getattr(verified, name) for name in inputs.MODEL_INPUTS}
+        model_inputs.update({name: prepared.raw[name] for name in inputs.WHEAT_WEATHER})
+        native = model_inputs | {name: self._grass_input(name, prepared.raw, verified.fuel_type)
+                                 for name in ('gfl', 'gcf')}
+        values = {name: self._input_boundary(name, value, shape, fuel_mask) for name, value in native.items()}
         overrides = {name: getattr(verified, name) for name in ('d0', 'dj', 'fmc')}
         # Keep the native projection available for scalar mask provenance.
         hidden_wsy = not prepared.return_array and 'wsy' not in request
@@ -378,6 +403,7 @@ class FBP:
             fmc=self._boundary(overrides['fmc'], shape),
             out_request=[*request, 'wsy'] if hidden_wsy else request, threads=threads)
         inputs.warn_input_range_clips(prepared.range_clips)
+        inputs.warn_wheat_inputs(verified.fuel_type, prepared.raw, shape or (1,))
         self._range_policy = prepared.range_policy
         object.__setattr__(self, '_grid', grid)
         object.__setattr__(self, 'wx_date', wx_date)
@@ -387,7 +413,9 @@ class FBP:
         self.convert_fuel_type_codes = convert_fuel_type_codes
         self.return_array = prepared.return_array
         self._fuel = verified.fuel_type.copy()
-        self._inputs = {name: getattr(verified, name) for name in _INPUTS}
+        self._has_wheat = inputs.wheat_selection(self._fuel).any()
+        self._wheat_warned = False
+        self._inputs = model_inputs
         self._overrides = overrides
         self._raw = dict(prepared.raw)
         self._dj_warned = set()
@@ -405,6 +433,7 @@ class FBP:
         self._reset_masks()
         self._fmc_done = self._sfc_done = False
         self._injected.clear()
+        self._wheat_warned = False
         self._accel_done = False
         self._accel_fused = False
 
@@ -414,6 +443,8 @@ class FBP:
             raise NotImplementedError('block processing is a Python-backend feature; the Rust backend uses threads; '
                                       "use backend='python' for block processing")
         self.reset()
+        inputs.warn_wheat_inputs(self._fuel, self._raw, self._grid.shape or (1,))
+        self._wheat_warned = True
         self._grid.run()
         if self._scalar_masks is not None:
             flat_wind = self._scalar_wind_ignores_aspect()

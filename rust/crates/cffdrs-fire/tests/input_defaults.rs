@@ -13,8 +13,8 @@ fn new_has_the_python_initialize_defaults() {
     assert_eq!(input.wx_date, 20_230_615);
     assert_eq!(input.pc, 50.0);
     assert_eq!(input.pdf, 35.0);
-    assert_eq!(input.gfl, 0.35);
-    assert_eq!(input.gcf, 80.0);
+    assert_eq!(input.gfl, None);
+    assert_eq!(input.gcf, None);
     assert_eq!(input.percentile_growth, 50.0);
     assert_eq!(input.d0_override, None);
     assert_eq!(input.dj_override, None);

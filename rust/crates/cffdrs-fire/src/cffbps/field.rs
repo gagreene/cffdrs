@@ -2,13 +2,13 @@
 //!
 //! [`Field`] names every value a [`Stage`](crate::cffbps::stage::Stage) reads or writes:
 //! the 54 outputs of [`FbpResult::named_values`](crate::cffbps::fbp::FbpResult::named_values)
-//! (in that order), then 13 input-only fields, then 9 internal fields that are
+//! (in that order), then 16 input-only fields, then 9 internal fields that are
 //! not outputs. [`Field::name`] is the Python package's attribute name.
 
 /// One per-cell quantity of the FBP pipeline.
 ///
 /// The variants are the 54 outputs (in [`FbpResult::named_values`] order), the
-/// 13 input-only fields (`lat` .. `aspect_in`; `wd_in` and `aspect_in` are the
+/// 16 input-only fields (`lat` .. `cheney_mf_override`; `wd_in` and `aspect_in` are the
 /// raw wind direction and aspect, `d0_override`, `dj_override` and `fmc_override`
 /// the explicit foliar moisture overrides) and 9 internal fields (`isz` .. `aspect`;
 /// `aspect` is the working, inverted aspect). `ws`, `wd`, `ffmc`, `bui` and
@@ -131,7 +131,7 @@ pub enum Field {
     Accel,
     /// `fuel_type`: fuel type code.
     FuelType,
-    // the 13 input-only fields
+    // the 16 input-only fields
     /// `lat`: latitude, decimal degrees.
     Lat,
     /// `long`: magnitude of the longitude, decimal degrees.
@@ -158,6 +158,12 @@ pub enum Field {
     WdIn,
     /// `aspect_in`: aspect input as used (normalised), compass degrees.
     AspectIn,
+    /// `temp`: air temperature (°C) for wheat's AM60 moisture estimate.
+    Temp,
+    /// `rh`: relative humidity (%) for wheat's AM60 moisture estimate.
+    Rh,
+    /// `cheney_mf_override`: measured wheat dead-fuel moisture (%).
+    CheneyMfOverride,
     // the 9 internal fields
     /// `isz`: ISI at zero wind and slope.
     Isz,
@@ -183,7 +189,7 @@ pub enum Field {
 
 impl Field {
     /// Number of fields.
-    pub const COUNT: usize = 76;
+    pub const COUNT: usize = 79;
 
     /// Every field, in declaration order (outputs, input-only, internal).
     pub const ALL: [Field; Field::COUNT] = [
@@ -254,6 +260,9 @@ impl Field {
         Field::FmcOverride,
         Field::WdIn,
         Field::AspectIn,
+        Field::Temp,
+        Field::Rh,
+        Field::CheneyMfOverride,
         Field::Isz,
         Field::Brsi,
         Field::C6BlendCfb,
@@ -360,6 +369,9 @@ impl Field {
             Field::FmcOverride => "fmc_override",
             Field::WdIn => "wd_in",
             Field::AspectIn => "aspect_in",
+            Field::Temp => "temp",
+            Field::Rh => "rh",
+            Field::CheneyMfOverride => "cheney_mf_override",
             Field::Isz => "isz",
             Field::Brsi => "brsi",
             Field::C6BlendCfb => "c6_blend_cfb",
@@ -401,6 +413,9 @@ impl Field {
             | Field::FmcOverride
             | Field::WdIn
             | Field::AspectIn
+            | Field::Temp
+            | Field::Rh
+            | Field::CheneyMfOverride
             | Field::Aspect => f64::NAN,
             _ => 0.0,
         }
@@ -413,10 +428,10 @@ mod tests {
     use super::Field;
     use std::collections::HashSet;
 
-    /// The 76 field names of the stage and field reference, in its order: the
-    /// 54 outputs, the 13 input-only fields, the 9 internal fields. Typed
+    /// The 79 field names of the stage and field reference, in its order: the
+    /// 54 outputs, the 16 input-only fields, the 9 internal fields. Typed
     /// independently of `Field::name` so a typo in either is caught.
-    const REFERENCE_NAMES: [&str; 76] = [
+    const REFERENCE_NAMES: [&str; 79] = [
         "ws",
         "wd",
         "wse",
@@ -485,6 +500,9 @@ mod tests {
         "fmc_override",
         "wd_in",
         "aspect_in",
+        "temp",
+        "rh",
+        "cheney_mf_override",
         // internal
         "isz",
         "brsi",
@@ -499,13 +517,13 @@ mod tests {
 
     // ---- other tests ----
     #[test]
-    fn all_has_76_unique_fields_with_unique_names() {
+    fn all_has_79_unique_fields_with_unique_names() {
         assert_eq!(Field::ALL.len(), Field::COUNT);
-        assert_eq!(Field::COUNT, 76);
+        assert_eq!(Field::COUNT, 79);
         let unique: HashSet<Field> = Field::ALL.iter().copied().collect();
-        assert_eq!(unique.len(), 76, "duplicate field in Field::ALL");
+        assert_eq!(unique.len(), 79, "duplicate field in Field::ALL");
         let names: HashSet<&str> = Field::ALL.iter().map(|f| f.name()).collect();
-        assert_eq!(names.len(), 76, "duplicate field name");
+        assert_eq!(names.len(), 79, "duplicate field name");
     }
 
     #[test]
@@ -548,7 +566,8 @@ mod tests {
                 // read as their input until invertWindAspect runs): missing
                 "ffc" | "wfc" | "sfc" | "ws" | "wd" | "ffmc" | "bui" | "fuel_type" | "lat"
                 | "long" | "elevation" | "slope" | "pc" | "pdf" | "gfl" | "gcf" | "d0_override"
-                | "dj_override" | "fmc_override" | "wd_in" | "aspect_in" | "aspect" => {
+                | "dj_override" | "fmc_override" | "wd_in" | "aspect_in" | "aspect" | "temp"
+                | "rh" | "cheney_mf_override" => {
                     assert!(t.is_nan(), "{f:?}");
                 }
                 _ => assert_eq!(t.to_bits(), 0.0_f64.to_bits(), "{f:?}"),

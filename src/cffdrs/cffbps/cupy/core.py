@@ -29,6 +29,8 @@ import rasterio as rio
 from scipy.stats import t
 from datetime import datetime as dt
 
+from ..common.constants import WHEAT_CODES, fbpFTCode_NumToAlpha_LUT as _CPU_FUEL_LABELS
+
 try:
     import cupy as cp
 except ImportError as exc:  # pragma: no cover - depends on optional GPU stack
@@ -72,6 +74,18 @@ def _get_cupy_array(raster_path):
     """
     with rio.open(raster_path) as src:
         return cp.asarray(src.read(1))
+
+
+def _reject_wheat_fuel(fuel):
+    labels = tuple(_CPU_FUEL_LABELS[code] for code in WHEAT_CODES)
+    if isinstance(fuel, cp.ndarray) and fuel.dtype.kind not in ('U', 'S', 'O'):
+        wheat = bool(cp.isin(fuel, cp.asarray(WHEAT_CODES)).any())
+    else:
+        data = np.asarray(fuel)
+        selected = labels if data.dtype.kind in ('U', 'S') else WHEAT_CODES
+        wheat = np.isin(data, selected).any()
+    if wheat:
+        raise NotImplementedError('Wheat fuel types 30–32 require the Python or Rust CPU backend')
 
 
 def _testFBP(test_functions: list,
@@ -590,6 +604,11 @@ class FBP:
         }
 
         return
+
+    def __setattr__(self, name, value):
+        if name == 'fuel_type':
+            _reject_wheat_fuel(value)
+        object.__setattr__(self, name, value)
 
     def _calc_directional_cfb(self, ros: cp.ndarray) -> cp.ndarray:
         """
@@ -1656,7 +1675,8 @@ class FBP:
                    out_request: Optional[Union[list, tuple]] = None,
                    convert_fuel_type_codes: Optional[bool] = False,
                    percentile_growth: Optional[Union[float, int]] = 50,
-                   return_array_as: Literal['numpy', 'cupy'] = 'numpy') -> None:
+                   return_array_as: Literal['numpy', 'cupy'] = 'numpy', *,
+                   temp=None, rh=None, cheney_mf_override=None) -> None:
         """
         Initialize the FBP object with the provided parameters.
 
@@ -1964,6 +1984,8 @@ class FBP:
         :param set_dict: Dictionary of FBP parameter names and the values to assign to the FBP class object
         :return: None
         """
+        if 'fuel_type' in set_dict:
+            _reject_wheat_fuel(set_dict['fuel_type'])
         # Iterate through the set dictionary and assign values (an explicit fme goes last so that it wins over
         # the one derived from a fmc given in the same call)
         for key, value in sorted(set_dict.items(), key=lambda item: item[0] == 'fme'):

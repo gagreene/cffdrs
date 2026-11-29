@@ -96,8 +96,11 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
                 // defaults matching FBP.initialize's kwargs for blank columns
                 pc: num(&f, c_pc, 50.0),
                 pdf: num(&f, c_pdf, 35.0),
-                gfl: num(&f, c_gfl, 0.35),
-                gcf: num(&f, c_gcf, 80.0),
+                gfl: Some(num(&f, c_gfl, 0.35)),
+                gcf: Some(num(&f, c_gcf, 80.0)),
+                temp: None,
+                rh: None,
+                cheney_mf_override: None,
                 percentile_growth: 50.0,
                 d0_override: {
                     let v = f[c_d0].trim();

@@ -235,6 +235,59 @@ outside a bound snaps to the bound. For larger finite deviations, opt in with
 per clipped field. Infinities raise in either mode. Use whole-field assignment
 or `setParams` for checked edits. Direct NumPy slice writes bypass those checks.
 
+### Wheat fuel types
+
+The Python and Rust CPU backends support these surface-fire fuels.
+
+| Code | Label | Spread model | Terrain reference | Default consumption |
+|---|---|---|---|---:|
+| 30 | `WHEAT_UNHARVESTED` | Cheney natural grass | O-1b | 0.53 kg/m² |
+| 31 | `WHEAT_HARVESTED` | Cheney cut or grazed grass | O-1a | 0.39 kg/m² |
+| 32 | `WHEAT_BALED` | Cheney eaten-out grass | O-1a | 0.32 kg/m² |
+
+```python
+import numpy as np
+from cffdrs.cffbps import FBP
+
+site = dict(wx_date=20240715, lat=55., long=-110., elevation=500.,
+            slope=40., aspect=180., ws=20., wd=270.,
+            out_request=['hros', 'bros', 'wsv', 'raz', 'hfi'])
+wheat = FBP()
+wheat.initialize(fuel_type=30, temp=30., rh=20., **site)
+head, back, effective_wind, heading, intensity = wheat.runFBP()
+
+mixed = FBP()
+mixed.initialize(fuel_type=np.array([2, 30, 31, 32]),
+                 ffmc=np.array([90., np.nan, np.nan, np.nan]),
+                 bui=np.array([80., np.nan, np.nan, np.nan]),
+                 cheney_mf_override=np.array([np.nan, 6., 6., 6.]), **site)
+mixed.runFBP()
+```
+
+Supply air temperature `temp` in °C and relative humidity `rh` in percent for
+the AM60 estimate. A finite `cheney_mf_override` gives measured standing
+dead-fuel moisture in percent and takes precedence cell by cell. Relative
+humidity and resolved moisture are clipped to 0–100% and 2–24%. Unavailable
+weather stays missing. Wheat-only runs can omit FFMC and BUI. Mixed runs may
+leave those inputs masked on wheat cells and wheat weather masked on other fuels.
+
+Omitted `gcf` uses 100% on wheat. The curing function accepts 20–100%, with
+the empirical wheat comparison at 100%. Omitted or masked `gfl` uses the
+crop-specific value in the table. Supply a measured estimate to override the
+default. Zero load gives zero spread and intensity. Final consumption also
+goes to zero when head spread goes to zero. Crown contributions are zero,
+and FBP ISI and buildup diagnostics are missing on wheat.
+
+[Cruz et al. (2020)](https://doi.org/10.1071/WF19139) evaluated the crop mapping
+to [Cheney et al. (1998)](https://doi.org/10.1071/WF9980001) in fully cured
+wheat. This implementation follows the [ConPyro conventions](https://github.com/gagreene/conpyro/blob/b388db795b654c7ade80cf3ed342eb6e976ede67/docs/reference/cheney_cruz/REFERENCE.md)
+for [Cruz et al. (2015) curing](https://doi.org/10.1071/WF14146), the Spark
+low-wind and backing ellipse branches, and
+[Alexander (1982) heat yield](https://doi.org/10.1139/b82-048). On slopes, the
+specified O-1 reference curve supplies an equivalent wind for the Cheney head
+and backing rates. This terrain method and the FBP open-fuel acceleration
+parameter have no wheat-specific calibration. CuPy rejects wheat fuel types.
+
 ### Scalar example
 
 ```python

@@ -49,10 +49,16 @@ pub struct FbpInput {
     pub pc: f64,
     /// Percent dead fir (M-3/M-4).
     pub pdf: f64,
-    /// Grass fuel load, kg/m^2 (O-1a/b).
-    pub gfl: f64,
-    /// Grass curing factor, percent (O-1a/b).
-    pub gcf: f64,
+    /// Grass fuel load, kg/m^2. None selects the fuel's default.
+    pub gfl: Option<f64>,
+    /// Grass curing factor, percent. None selects the fuel's default.
+    pub gcf: Option<f64>,
+    /// Air temperature (°C) for wheat's AM60 moisture estimate.
+    pub temp: Option<f64>,
+    /// Relative humidity (%) for wheat's AM60 moisture estimate.
+    pub rh: Option<f64>,
+    /// Measured standing dead-fuel moisture (%) for wheat, preferred over AM60.
+    pub cheney_mf_override: Option<f64>,
     /// Percentile growth: a percentile (0-100) of the ROS distribution, not a
     /// percent change; 50 is the exact no-op. Values outside (0.001, 99.999)
     /// are capped; NaN propagates. See `percentile` for the model.
@@ -115,8 +121,11 @@ impl FbpInput {
             bui: f64::NAN,
             pc: 50.0,
             pdf: 35.0,
-            gfl: 0.35,
-            gcf: 80.0,
+            gfl: None,
+            gcf: None,
+            temp: None,
+            rh: None,
+            cheney_mf_override: None,
             percentile_growth: 50.0,
             d0_override: None,
             dj_override: None,
@@ -383,8 +392,11 @@ impl FbpResult {
 ///     bui: 80.0,
 ///     pc: 0.0,
 ///     pdf: 0.0,
-///     gfl: 0.0,
-///     gcf: 0.0,
+///     gfl: Some(0.0),
+///     gcf: Some(0.0),
+///     temp: None,
+///     rh: None,
+///     cheney_mf_override: None,
 ///     percentile_growth: 50.0,
 ///     d0_override: None,
 ///     dj_override: None,
@@ -424,6 +436,9 @@ pub(crate) fn run_fused(input: &FbpInput) -> FbpResult {
     use super::slope_wind::{calc_isi_rsi_be, calc_isz, calc_sf, Isz, SpreadIndices};
 
     let ft = FuelType::from_code(input.fuel_type);
+    if ft.is_wheat() {
+        return super::wheat::run(input);
+    }
 
     // --- inputs._verify_inputs normalization
     let lat = input.lat;
@@ -647,11 +662,16 @@ pub fn try_run(input: &FbpInput) -> Result<FbpResult, super::input_range::InputR
         (Field::Bui, &mut input.bui),
         (Field::Pc, &mut input.pc),
         (Field::Pdf, &mut input.pdf),
-        (Field::Gfl, &mut input.gfl),
-        (Field::Gcf, &mut input.gcf),
     ] {
         if let Some(adjusted) = check(field, PerCell::Const(*value), &[input.fuel_type])? {
             *value = adjusted.at(0);
+        }
+    }
+    for (field, value) in [(Field::Gfl, &mut input.gfl), (Field::Gcf, &mut input.gcf)] {
+        if let Some(cell) = value {
+            if let Some(adjusted) = check(field, PerCell::Const(*cell), &[input.fuel_type])? {
+                *cell = adjusted.at(0);
+            }
         }
     }
     Ok(run(&input))

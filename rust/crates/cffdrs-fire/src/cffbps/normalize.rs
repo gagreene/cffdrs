@@ -2,6 +2,7 @@
 
 use super::fbp::FbpInput;
 use super::field::Field;
+use super::fuel::FuelType;
 
 /// The clamped / defaulted scalar inputs the rest of the chain reads.
 #[derive(Clone, Copy)]
@@ -24,6 +25,23 @@ pub(crate) fn effective_slope(slope: f64, aspect: f64) -> f64 {
         0.0
     } else {
         slope
+    }
+}
+
+pub(crate) fn grass_input(field: Field, value: Option<f64>, fuel: FuelType) -> f64 {
+    if fuel.is_wheat() {
+        match field {
+            Field::Gfl => {
+                super::wheat::consumption(fuel, value.map(|v| if v < 0.0 { 0.0 } else { v }))
+            }
+            Field::Gcf => value.unwrap_or(100.0),
+            _ => unreachable!("grass input field"),
+        }
+    } else {
+        normalize_input(
+            field,
+            value.unwrap_or(if field == Field::Gfl { 0.35 } else { 80.0 }),
+        )
     }
 }
 
@@ -62,11 +80,9 @@ pub(crate) fn normalize(input: &FbpInput) -> Normalized {
     // defaults before broadcasting.
     let pc = clamp0(input.pc);
     let pdf = clamp0(input.pdf);
-    let gfl = clamp0(input.gfl);
-    let mut gcf = input.gcf;
-    if gcf == 0.0 {
-        gcf = 0.1;
-    }
+    let fuel = FuelType::from_code(input.fuel_type);
+    let gfl = grass_input(Field::Gfl, input.gfl, fuel);
+    let gcf = grass_input(Field::Gcf, input.gcf, fuel);
     Normalized {
         slope,
         aspect,
@@ -159,7 +175,7 @@ mod tests {
             let mut input = FbpInput::new(2, 20_230_615);
             (input.slope_pct, input.aspect_deg, input.ws, input.wd) = (v, v, v, v);
             (input.ffmc, input.bui, input.pc, input.pdf) = (v, v, v, v);
-            (input.gfl, input.gcf, input.long, input.lat) = (v, v, v, v);
+            (input.gfl, input.gcf, input.long, input.lat) = (Some(v), Some(v), v, v);
             let n = normalize(&input);
             for (f, want) in [
                 (Field::Slope, n.slope),
