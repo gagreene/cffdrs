@@ -29,9 +29,12 @@ class _Normalised:
         return self if obj is None else getattr(obj, self.slot)
 
     def __set__(self, obj, value):
-        normalised = None if value is None else inputs.normalize_input(self.name, value)
-        obj._raw[self.name] = normalised
-        setattr(obj, self.slot, obj._fuel_masked(normalised, self.name))
+        if getattr(obj, 'initialized', False):
+            obj._update_inputs({self.name: value})
+        else:
+            normalized = None if value is None else inputs.normalize_input(self.name, value)
+            obj._raw[self.name] = normalized
+            setattr(obj, self.slot, obj._fuel_masked(normalized, self.name))
 
     def __set_name__(self, owner, name):
         self.name, self.slot = name, '_' + name
@@ -44,8 +47,11 @@ class _Input:
         return self if obj is None else getattr(obj, self.slot)
 
     def __set__(self, obj, value):
-        obj._raw[self.name] = value
-        setattr(obj, self.slot, obj._fuel_masked(value))
+        if getattr(obj, 'initialized', False):
+            obj._update_inputs({self.name: value})
+        else:
+            obj._raw[self.name] = value
+            setattr(obj, self.slot, obj._fuel_masked(value))
 
     def __set_name__(self, owner, name):
         self.name, self.slot = name, '_' + name
@@ -219,6 +225,12 @@ class FBP:
         # CFFBPS Surface Fire Rate of Spread Parameters (a, b, c, q, BUI0, be_max)
         self.rosParams = dict(constants.rosParams)
 
+    def __setattr__(self, name, value):
+        if name == 'fuel_type' and getattr(self, 'initialized', False):
+            self._update_inputs({name: value})
+        else:
+            object.__setattr__(self, name, value)
+
     def _bind_templates(self) -> None:
         """
         Bind every computed result attribute to its zero-filled template (``ffc``, ``wfc`` and ``sfc`` to NaN).
@@ -320,6 +332,15 @@ class FBP:
         elif self._fmc_template is not None:
             self.fme = self._fmc_template
 
+    def _effective_slope(self):
+        """Use zero slope where the caller flagged flat terrain, retaining the slope mask."""
+        flat = mask.filled(self._aspect_in == -1, False)
+        slope = self.slope
+        if not np.any(flat):
+            return slope
+        data = np.where(flat, 0, mask.getdata(slope))
+        return mask.array(data, mask=np.broadcast_to(mask.getmask(slope), data.shape), copy=False)
+
     def _fmc_given(self):
         """The explicit ``fmc`` as it stands before ``calcFMC`` runs, or None without an override.
 
@@ -340,29 +361,40 @@ class FBP:
             return value
         return inputs.apply_fuel_mask(value, inputs.fuel_mask_of(self.fuel_type))
 
-    def _set_fuel(self, value) -> None:
-        """Replace the fuel grid and mask (or unmask) every input and override in the cells that changed."""
-        old = inputs.fuel_mask_of(self.fuel_type)
-        self.fuel_type, self.ftypes = inputs.prepare_fuel_type(value, self.convert_fuel_type_codes)
-        if old is None and inputs.fuel_mask_of(self.fuel_type) is None:
-            return
-        for name, raw in self._raw.items():
-            if name in inputs.NORMALISED_INPUTS and name != 'aspect':
-                setattr(self, '_' + name, self._fuel_masked(raw, name))
-            elif name == 'aspect':
-                self._aspect_in = self._fuel_masked(raw)
-            elif name == 'wd':
-                self._wd_in = self._fuel_masked(raw)
-            elif name in ('lat', 'long', 'elevation'):
-                setattr(self, '_' + name, self._fuel_masked(raw))
-            elif name == 'd0':
-                self._d0_supplied, self._d0_res = self._fuel_masked(raw), None
-            elif name == 'dj':
-                self._dj_supplied, self._dj_res = self._fuel_masked(raw), None
-            elif name == 'fmc':
-                self._fmc_supplied, self._fmc_res = self._fuel_masked(raw), None
-        self._wd_inv = self._aspect_inv = None
-        self._derive_fme_from_the_override()
+    def _set_prepared_override(self, name, raw, supplied):
+        self._raw[name] = raw
+        if name == 'd0':
+            self._d0_supplied, self._d0_res = supplied, None
+        elif name == 'dj':
+            self._dj_supplied, self._dj_res = supplied, None
+        else:
+            self._fmc_supplied, self._fmc_res = supplied, None
+            self._derive_fme_from_the_override()
+
+    def _update_inputs(self, updates, overrides=None):
+        """Preflight inputs and overrides together, then return the supplied overrides for their setters."""
+        overrides = {} if overrides is None else overrides
+        shape = self.ref_array.shape if self.return_array else ()
+        prepared = inputs.prepare_input_updates(
+            updates, self._raw, self.fuel_type, shape=shape,
+            range_policy=getattr(self, '_range_policy', 'error'), convert_fuel_type_codes=self.convert_fuel_type_codes)
+        prepared_overrides = inputs.prepare_override_updates(
+            overrides, self._raw, prepared.fuel_mask, refresh=prepared.refresh_overrides)
+        inputs.warn_input_range_clips(prepared.range_clips)
+        if prepared.fuel is not None:
+            fuel, self.ftypes = prepared.fuel
+            object.__setattr__(self, 'fuel_type', fuel)
+        self._raw.update(prepared.raw)
+        for name, value in prepared.values.items():
+            if name in ('wd', 'aspect'):
+                setattr(self, '_' + name + '_in', value)
+                self._wd_inv = self._aspect_inv = None
+            else:
+                setattr(self, '_' + name, value)
+        for name, (raw, supplied) in prepared_overrides.items():
+            if name not in overrides:
+                self._set_prepared_override(name, raw, supplied)
+        return prepared_overrides
 
     @property
     def aspect(self):
@@ -370,10 +402,13 @@ class FBP:
 
     @aspect.setter
     def aspect(self, value):
-        normalised = None if value is None else inputs.normalize_input('aspect', value)
-        self._raw['aspect'] = normalised
-        self._aspect_in = self._fuel_masked(normalised)
-        self._wd_inv = self._aspect_inv = None
+        if getattr(self, 'initialized', False):
+            self._update_inputs({'aspect': value})
+        else:
+            normalized = None if value is None else inputs.normalize_input('aspect', value)
+            self._raw['aspect'] = normalized
+            self._aspect_in = self._fuel_masked(normalized)
+            self._wd_inv = self._aspect_inv = None
 
     def calcAccelParam(self) -> None:
         """
@@ -488,20 +523,8 @@ class FBP:
         Function to calculate foliar moisture content (FMC) and foliar moisture effect (FME).
         :return: None
         """
-        if d0 is not None:
-            self.set_override('d0', d0)
-        if dj is not None:
-            self.set_override('dj', dj)
-        if fmc is not None:
-            self.set_override('fmc', fmc)
-        if lat is not None:
-            self.lat = inputs.coerce_input('lat', lat)
-        if long is not None:
-            self.long = np.absolute(inputs.coerce_input('long', long))
-        if elevation is not None:
-            self.elevation = inputs.coerce_input('elevation', elevation)
-        if wx_date is not None:
-            self.wx_date = inputs.validate_wx_date(wx_date)
+        given = dict(d0=d0, dj=dj, fmc=fmc, lat=lat, long=long, elevation=elevation, wx_date=wx_date)
+        self.setParams({name: value for name, value in given.items() if value is not None})
 
         # Results always reflect the current inputs: an identical repeat call reuses the previous
         # result, found by an exact fingerprint of every input (content, mask, dtype and shape).
@@ -542,7 +565,7 @@ class FBP:
             fuel_type=self.fuel_type, ros_params=self.rosParams, gcf=self.gcf,
             isz=self.isz, sf=self.sf, pc=self.pc, pdf=self.pdf, bui=self.bui,
             fF=self.fF, wd=self.wd, aspect=self.aspect, ws=self.ws,
-            ref_array=self.ref_array, slope=self.slope,
+            ref_array=self.ref_array, slope=self._effective_slope(),
         )
         # ISIRSIBEResult field names match the facade attribute names by contract.
         for key, value in result._asdict().items():
@@ -618,7 +641,7 @@ class FBP:
         Function to calculate the slope factor
         :return: None
         """
-        self.sf = sw_eq.calc_sf(self.slope)
+        self.sf = sw_eq.calc_sf(self._effective_slope())
         return
 
     def calcSFC(self) -> None:
@@ -838,7 +861,8 @@ class FBP:
                    out_request: list | tuple | None = None,
                    convert_fuel_type_codes: bool | None = False,
                    percentile_growth: float | int | None = 50,
-                   fmc: float | int | np.ndarray | None = None) -> None:
+                   fmc: float | int | np.ndarray | None = None, *,
+                   out_of_range: str = 'error') -> None:
         """
         Initialize the FBP object with the provided parameters.
 
@@ -973,6 +997,9 @@ class FBP:
             missing. The foliar moisture effect (fme) is always derived from the fmc that is used. In an array a
             negative cell (use -1) is calculated by calcFMC/runFBP (NaN before that); a negative scalar is None.
 
+        ``out_of_range='error'`` raises a structured error for out-of-range inputs.
+        Use ``'clip'`` for clipping with a diagnostic warning per affected field.
+
         Missing data must be masked (masked arrays or NaN); nodata values such as -999 are ordinary numbers. The mask of
         fuel_type (masked, invalid or fractional codes) is applied to every other input and override.
         """
@@ -981,21 +1008,22 @@ class FBP:
             fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
             slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui,
             pc=pc, pdf=pdf, gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc,
-            out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes,
+            out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes, out_of_range=out_of_range,
         )
+        inputs.warn_input_range_clips(prepared.range_clips)
+        self._range_policy = prepared.range_policy
         self.return_array = prepared.return_array
         self.ref_array = prepared.ref_array
         self.ref_int_array = prepared.ref_int_array
 
-        # VerifiedInputs field names match the attribute names by contract. The nine normalised inputs
-        # are already normalised, so they go straight into their slots.
+        # Prepared model inputs can go directly to their storage without rerunning update validation.
         for key, value in prepared.verified._asdict().items():
-            if key == 'aspect':
-                self._aspect_in = value
-            elif key in inputs.NORMALISED_INPUTS:
+            if key in ('wd', 'aspect'):
+                setattr(self, '_' + key + '_in', value)
+            elif key in inputs.MODEL_INPUTS:
                 setattr(self, '_' + key, value)
             else:
-                setattr(self, key, value)
+                object.__setattr__(self, key, value)
         self._raw = dict(prepared.raw)
         self._wd_inv = self._aspect_inv = None
         self.wx_date = wx_date
@@ -1017,7 +1045,11 @@ class FBP:
         Function to invert/flip wind direction and aspect by 180 degrees
         :return: None
         """
-        self._wd_inv, self._aspect_inv = sw_eq.invert_wind_aspect(self._wd_in, self._aspect_in)
+        aspect = self._aspect_in
+        flat = mask.filled(aspect == -1, False)
+        if np.any(flat):
+            aspect = mask.where(flat, 0, aspect)
+        self._wd_inv, self._aspect_inv = sw_eq.invert_wind_aspect(self._wd_in, aspect)
         return
 
     def reset(self) -> None:
@@ -1135,15 +1167,7 @@ class FBP:
         if name not in ('d0', 'dj', 'fmc'):
             raise ValueError("set_override name must be 'd0', 'dj' or 'fmc'")
         raw = coerce_override(name, values)
-        self._raw[name] = raw
-        supplied = self._fuel_masked(raw)
-        if name == 'd0':
-            self._d0_supplied, self._d0_res = supplied, None
-        elif name == 'dj':
-            self._dj_supplied, self._dj_res = supplied, None
-        else:
-            self._fmc_supplied, self._fmc_res = supplied, None
-            self._derive_fme_from_the_override()
+        self._set_prepared_override(name, raw, self._fuel_masked(raw))
 
     def setParams(self, set_dict: dict) -> None:
         """
@@ -1152,21 +1176,20 @@ class FBP:
         :param set_dict: Dictionary of FBP parameter names and the values to assign to the FBP class object
         :return: None
         """
-        # Iterate through the set dictionary and assign values (an explicit fme goes last so that it wins
-        # over the one derived from a fmc given in the same call)
+        overrides = inputs.verify_parameter_updates(set_dict)
+        input_updates = {name: value for name, value in set_dict.items()
+                         if name in inputs.MODEL_INPUTS or name == 'fuel_type'}
+        prepared_overrides = self._update_inputs(input_updates, overrides) if input_updates or overrides else {}
+        # An explicit fme goes last so it wins over the one derived from a supplied fmc in this call.
         for key, value in sorted(set_dict.items(), key=lambda item: item[0] == 'fme'):
-            if not hasattr(self, key):  # Check if the class has the attribute
+            if key in input_updates or not hasattr(self, key):
                 continue
-            if key in ('d0', 'dj', 'fmc'):
-                self.set_override(key, value)
+            if key in overrides:
+                self._set_prepared_override(key, *prepared_overrides[key])
             elif key == 'wx_date':
                 self.wx_date = inputs.validate_wx_date(value)
             elif key == 'percentile_growth':
                 self.percentile_growth = value
-            elif key in inputs.NORMALISED_INPUTS:
-                setattr(self, key, value)  # normalised exactly like initialize
-            elif key == 'fuel_type':
-                self._set_fuel(value)
             elif isinstance(value, np.ndarray):
                 setattr(self, key, mask.array(value, mask=np.isnan(value)))
             else:
@@ -1179,6 +1202,9 @@ class FBP:
 
     @wd.setter
     def wd(self, value):
-        self._raw['wd'] = value
-        self._wd_in = self._fuel_masked(value)
-        self._wd_inv = self._aspect_inv = None
+        if getattr(self, 'initialized', False):
+            self._update_inputs({'wd': value})
+        else:
+            self._raw['wd'] = value
+            self._wd_in = self._fuel_masked(value)
+            self._wd_inv = self._aspect_inv = None

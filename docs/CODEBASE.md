@@ -64,16 +64,20 @@ The codebase is a genuine two-tier system, not just old-vs-new file age:
   the requested subset; branches once on scalar-vs-array mode to unwrap results.
 - `getSeasonGrassCuring(...)` — standalone lookup helper, not tied to an instance.
 
-### `cffbps/common/inputs.py` — validation/coercion
-Pure functions, no mutation of shared state. `check_array()` detects scalar-vs-array
-mode and validates all array inputs share one shape. `_coerce()` wraps a single
-value as a masked array (NaN → default for pc/pdf/gfl/gcf, NaN → masked for
-everything else — deliberate, golden-snapshot-locked behavior). `verify_inputs()` is
-the main entry, returns a `VerifiedInputs` NamedTuple whose field names match `FBP`
-attributes by contract.
+### `cffbps/common/inputs.py` — validation and coercion
+
+`prepare_inputs()` checks shape, resolves fuel masks, and validates ranges with
+`common/input_ranges.py` before applying computational conventions such as
+longitude magnitude. It retains pre-mask inputs so a fuel change can validate
+newly active cells. A NaN scalar preserves the existing defaults for
+`pc`, `pdf`, `gfl`, and `gcf`. The Python and Rust facades share the range policy,
+structured errors, and clip warnings. The Rust core also checks direct grid
+inputs and offers `cffbps::fbp::try_run` for checked scalar calls.
 
 ### `cffbps/python/parallel.py` — multiprocessing driver
-`fbpMultiprocessArray(...)`: estimates block size from available memory
+`fbpMultiprocessArray(...)` validates the full grid before launching workers.
+It reports errors and clipping using the original grid coordinates and counts.
+It then estimates block size from available memory
 (`psutil`) and processor count, splits array inputs into non-overlapping blocks,
 runs a fresh `FBP()` per block via `multiprocessing.Pool.starmap` (return-value
 based, no shared memory/queues), stitches block results back into full output

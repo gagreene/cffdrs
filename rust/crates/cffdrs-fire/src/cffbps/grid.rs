@@ -215,6 +215,8 @@ pub struct GridInput<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GridError {
+    /// An eligible input exceeds its range beyond rounding tolerance.
+    InputRange(super::input_range::InputRangeError),
     /// A per-cell slice ([`PerCell::Cells`]) has a different length than `fuel_type`.
     LengthMismatch {
         /// Name of the offending [`GridInput`] field (for example `"lat"`).
@@ -242,6 +244,7 @@ impl fmt::Display for GridError {
                 expected,
                 found,
             } => write!(f, "{name} has {found} values but fuel_type has {expected}"),
+            GridError::InputRange(err) => err.fmt(f),
             GridError::InvalidDate(d) => {
                 write!(f, "wx_date {d} is not a valid YYYYMMDD calendar date")
             }
@@ -802,6 +805,37 @@ pub(crate) fn resolve_dj(
     }
 }
 
+pub(crate) fn run_checked_fields(
+    input: &GridInput<'_>,
+    fields: &[Field],
+    threads: usize,
+    non_modeled: NonModeled,
+    (dj, dj_override_clipped): (Option<OwnedPerCell>, usize),
+) -> GridFields {
+    let mut unique: Vec<Field> = Vec::with_capacity(fields.len());
+    for &f in fields {
+        if !unique.contains(&f) {
+            unique.push(f);
+        }
+    }
+    let n = input.fuel_type.len();
+    let mut out: Vec<Vec<f64>> = vec![vec![f64::NAN; n]; unique.len()];
+    let pass = Pass {
+        input,
+        dj,
+        staged: unique.iter().any(|f| !f.is_output()),
+        fields: unique,
+        non_modeled,
+    };
+    if !pass.fields.is_empty() {
+        fill_threaded(&pass, n, threads, &mut out);
+    }
+    GridFields {
+        fields: pass.fields.into_iter().zip(out).collect(),
+        dj_override_clipped,
+    }
+}
+
 /// The grid pass for a fire-growth engine: the ten [`BehaviourGrids`] for
 /// every cell. One call per weather step; non-modeled cells (codes outside
 /// 1..18) yield NaN behaviour, which engines exclude via their burnable masks.
@@ -925,29 +959,17 @@ pub fn run_grid_fields(
     threads: usize,
     non_modeled: NonModeled,
 ) -> Result<GridFields, GridError> {
-    let (dj, dj_override_clipped) = input.validate()?;
-    let mut unique: Vec<Field> = Vec::with_capacity(fields.len());
-    for &f in fields {
-        if !unique.contains(&f) {
-            unique.push(f);
-        }
-    }
-    let n = input.fuel_type.len();
-    let mut out: Vec<Vec<f64>> = vec![vec![f64::NAN; n]; unique.len()];
-    let pass = Pass {
-        input,
-        dj,
-        staged: unique.iter().any(|f| !f.is_output()),
-        fields: unique,
+    let resolved = input.validate()?;
+    let mut corrections = Vec::new();
+    let checked =
+        super::input_range::checked_grid(input, &mut corrections).map_err(GridError::InputRange)?;
+    Ok(run_checked_fields(
+        &checked,
+        fields,
+        threads,
         non_modeled,
-    };
-    if !pass.fields.is_empty() {
-        fill_threaded(&pass, n, threads, &mut out);
-    }
-    Ok(GridFields {
-        fields: pass.fields.into_iter().zip(out).collect(),
-        dj_override_clipped,
-    })
+        resolved,
+    ))
 }
 
 /// [`run_grid`] with an explicit number of worker threads.

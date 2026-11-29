@@ -10,6 +10,7 @@ mod foliar_moisture;
 pub mod fuel;
 pub mod grid;
 mod growth;
+pub mod input_range;
 mod liveness;
 mod normalize;
 pub mod percentile;

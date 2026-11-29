@@ -113,7 +113,8 @@ class AutoFBP:
     def initialize(self, fuel_type=None, wx_date=None, lat=None, long=None, elevation=None,
                    slope=None, aspect=None, ws=None, wd=None, ffmc=None, bui=None,
                    pc=50, pdf=35, gfl=0.35, gcf=80, d0=None, dj=None, out_request=None,
-                   convert_fuel_type_codes=False, percentile_growth=50, fmc=None, *, backend='auto', threads=1):
+                   convert_fuel_type_codes=False, percentile_growth=50, fmc=None, *, backend='auto', threads=1,
+                   out_of_range='error'):
         """Initialize with Python's inputs plus a fixed backend and Rust threads.
 
         Auto uses the package default. Under implicit auto, accessing a Python
@@ -122,7 +123,8 @@ class AutoFBP:
         backend='python'. A forced Rust request requires the FBP extension.
         Reinitialization resets model inputs while retaining the chosen backend.
         ``threads`` is used by Rust only: 1 (default) uses the calling thread, 0 uses every
-        available core, and Python ignores it.
+        available core, and Python ignores it. ``out_of_range`` selects strict
+        validation ('error') or reported clipping ('clip').
         """
         if backend not in ('auto', 'python', 'rust'):
             raise ValueError("backend must be 'auto', 'python', or 'rust'")
@@ -159,6 +161,7 @@ class AutoFBP:
             slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf,
             gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
             convert_fuel_type_codes=convert_fuel_type_codes, percentile_growth=percentile_growth,
+            out_of_range=out_of_range,
         )
         if chosen == 'rust':
             kwargs['threads'] = threads

@@ -1,5 +1,6 @@
 //! Owned `NumPy` snapshots and Python lifecycle for the Rust stage grid.
 
+use crate::range_error::{grid_error, input_range_error};
 use cffdrs_fire::fbp_grid::{FbpGrid as CoreGrid, ParamName, StageError};
 use cffdrs_fire::field::Field;
 use cffdrs_fire::grid::{GridInput, PerCell};
@@ -82,7 +83,7 @@ impl FbpGrid {
         let field = field(name)?;
         let values = py
             .detach(|| self.grid.get(field))
-            .map_err(|e| stage_error(&e))?;
+            .map_err(|e| stage_error(py, &e, &self.shape))?;
         PyArray1::from_vec(py, values).reshape(numpy::ndarray::IxDyn(&self.shape))
     }
 
@@ -224,7 +225,7 @@ impl FbpGrid {
                 grid.plan(&planned, &keep);
                 Ok::<_, cffdrs_fire::grid::GridError>(grid)
             })
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            .map_err(|e| grid_error(py, &e, &shape))?;
         Ok(Self {
             grid,
             shape,
@@ -238,7 +239,7 @@ impl FbpGrid {
 
     fn run(&mut self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.grid.run_fused(self.threads))
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(|e| grid_error(py, &e, &self.shape))
     }
 
     fn run_acceleration_for_fuel(
@@ -253,18 +254,18 @@ impl FbpGrid {
             check_shape("fuel_type", &shape, &self.shape)?;
         }
         py.detach(|| self.grid.run_acceleration_for_fuel(&codes, self.threads))
-            .map_err(|e| stage_error(&e))
+            .map_err(|e| stage_error(py, &e, &self.shape))
     }
 
     fn run_planned(&mut self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| self.grid.run_planned(self.threads))
-            .map_err(|e| stage_error(&e))
+            .map_err(|e| stage_error(py, &e, &self.shape))
     }
 
     fn run_stage(&mut self, py: Python<'_>, name: &str) -> PyResult<()> {
         let stage = stage(name)?;
         py.detach(|| self.grid.run_stage(stage, self.threads))
-            .map_err(|e| stage_error(&e))
+            .map_err(|e| stage_error(py, &e, &self.shape))
     }
 
     fn set(&mut self, py: Python<'_>, name: &str, values: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -275,7 +276,7 @@ impl FbpGrid {
             Snapshot::Const(v) => self.grid.set_const(field, v),
             Snapshot::Cells(v, _) => self.grid.set(field, &v),
         })
-        .map_err(|e| stage_error(&e))
+        .map_err(|e| stage_error(py, &e, &self.shape))
     }
 
     fn set_fuel(&mut self, py: Python<'_>, codes: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -286,7 +287,7 @@ impl FbpGrid {
             check_shape("fuel_type", &shape, &self.shape)?;
         }
         py.detach(|| self.grid.set_fuel(&codes))
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(|e| grid_error(py, &e, &self.shape))
     }
 
     fn set_override(
@@ -313,7 +314,7 @@ impl FbpGrid {
             self.grid
                 .set_override(field, values.as_ref().map(Snapshot::per_cell))
         })
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(|e| grid_error(py, &e, &self.shape))
     }
 
     fn set_param(&mut self, py: Python<'_>, name: &str, value: f64) -> PyResult<()> {
@@ -327,7 +328,7 @@ impl FbpGrid {
             }
         };
         py.detach(|| self.grid.set_param(param, value))
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+            .map_err(|e| grid_error(py, &e, &self.shape))
     }
 
     #[getter]
@@ -382,8 +383,10 @@ fn stage(name: &str) -> PyResult<Stage> {
     })
 }
 
-fn stage_error(error: &StageError) -> PyErr {
-    if *error == StageError::AfterFused {
+fn stage_error(py: Python<'_>, error: &StageError, shape: &[usize]) -> PyErr {
+    if let StageError::InputRange(details) = error {
+        input_range_error(py, details, shape)
+    } else if *error == StageError::AfterFused {
         PyRuntimeError::new_err("call reset() before running stages after run()")
     } else {
         PyValueError::new_err(error.to_string())

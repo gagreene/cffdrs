@@ -26,33 +26,27 @@ def test_flat_grass_with_tiny_positive_curing_has_valid_wind(backend_fbp):
 
 
 @pytest.mark.parametrize(('field', 'value'), [
-    ('ffmc', 102.0), ('ffmc', np.inf), ('fF', np.inf), ('isz', np.inf), ('isz', -2.0),
+    ('fF', np.inf), ('isz', np.inf), ('isz', -2.0),
 ])
 def test_flat_invalid_moisture_keeps_the_aspect_mask(backend_fbp, field, value):
     fbp = backend_fbp()
     fields = ['wsv', 'hros', 'hfi', 'fi_class']
-    fbp.initialize(
-        **BASE, ffmc=value if field == 'ffmc' else 90.0, slope=0.0,
-        aspect=np.nan, ws=20.125, wd=14.0, out_request=fields,
-    )
-    if field == 'ffmc':
-        result = fbp.runFBP()
-    else:
-        fbp.invertWindAspect()
-        fbp.calcSF()
-        fbp.calcISZ()
-        fbp.setParams({field: value})
-        for stage in INTENSITY_STAGES[1:]:
-            getattr(fbp, stage)()
-        result = fbp.getParams(fields)
+    fbp.initialize(**BASE, ffmc=90.0, slope=0.0, aspect=np.nan, ws=20.125, wd=14.0, out_request=fields)
+    fbp.invertWindAspect()
+    fbp.calcSF()
+    fbp.calcISZ()
+    fbp.setParams({field: value})
+    for stage in INTENSITY_STAGES[1:]:
+        getattr(fbp, stage)()
+    result = fbp.getParams(fields)
 
     assert result == [0.0] * len(fields)
     assert all(type(output) is float for output in result)
 
 
 @pytest.mark.parametrize(('route', 'fuel', 'bui', 'ws'), [
-    ('fused', 2, 0.0, 20.125), ('fused', 9, 40.0, 20.125), ('fused', 9, 40.0, np.inf),
-    ('staged', 2, 0.0, 20.125), ('staged', 9, 40.0, 20.125), ('staged', 9, 40.0, np.inf),
+    ('fused', 2, 0.0, 20.125), ('fused', 9, 40.0, 20.125),
+    ('staged', 2, 0.0, 20.125), ('staged', 9, 40.0, 20.125),
     ('injected_sf', 2, 0.0, 20.125),
 ])
 def test_flat_no_spread_keeps_its_intensity_class(backend_fbp, fuel, bui, route, ws):
@@ -143,3 +137,12 @@ def test_flat_wind_rules_apply_cell_by_cell(backend_fbp):
         assert result[field][0, 0] == result[field][0, 1]
         assert np.isnan(result[field][0, 3])
         assert np.isnan(result[field][1, :3]).all()
+
+@pytest.mark.parametrize(('field', 'value'), [('ffmc', 102.0), ('ffmc', np.inf), ('ws', np.inf)])
+def test_invalid_flat_ground_inputs_are_range_errors(backend_fbp, field, value):
+    from cffdrs.cffbps import InputRangeError
+
+    args = BASE | {'ffmc': 90.0, 'slope': 0.0, 'aspect': np.nan, 'ws': 20.125, 'wd': 14.0, field: value}
+    with pytest.raises(InputRangeError) as caught:
+        backend_fbp().initialize(**args)
+    assert caught.value.input_name == field

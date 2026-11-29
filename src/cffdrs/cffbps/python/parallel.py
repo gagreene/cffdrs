@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import warnings
 from multiprocessing import Pool, current_process
-from operator import itemgetter
 
 import numpy as np
 import psutil
 
+from ..common import inputs
+from ..common.input_ranges import parse_range_policy, validate_input_range
 from .core import FBP
 
 
@@ -95,7 +96,8 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
                          out_request: list[str] | None = None,
                          convert_fuel_type_codes: bool | None = False,
                          num_processors: int = 2,
-                         block_size: int | None = None) -> list:
+                         block_size: int | None = None, *,
+                         out_of_range: str = 'error') -> list:
     """
     Function breaks input arrays into blocks and processes each block with a different worker/processor.
     Uses the runFBP function in the FBP class.
@@ -199,6 +201,7 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     :param num_processors: Number of cores for multiprocessing
     :param block_size: Size of blocks (# raster cells) for multiprocessing.
         If block_size is None, an optimal block size will be estimated automatically.
+    :param out_of_range: Reject invalid input or apply explicit clipping with diagnostics.
     :return: Concatenated output array from all workers
     """
     # Apply the same default output request runFBP uses; the output-array sizing
@@ -211,21 +214,44 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
                   ws, wd, ffmc, bui, pc, pdf, gfl, gcf, d0, dj, out_request,
                   convert_fuel_type_codes]
 
-    # Split input arrays into chunks for each worker
-    array_indices = [i for i in range(len(input_list)) if isinstance(input_list[i], np.ndarray)]
-    nonarray_indices = [i for i in range(len(input_list)) if i not in array_indices]
-    array_list = list(itemgetter(*array_indices)(input_list))
-
-    # Verify there is at least one input array
-    if len(array_indices) == 0:
+    shapes = {value.shape for value in input_list if isinstance(value, np.ndarray)}
+    if not shapes:
         raise ValueError('Unable to use the multiprocessing function. There are no arrays in the inputs')
+    if len(shapes) > 1:
+        raise ValueError(f'All arrays must have the same dimensions. '
+                         f'The following range of dimensions exists: {shapes}')
+    shape = next(iter(shapes))
+    range_policy = parse_range_policy(out_of_range)
+    inputs.validate_wx_date(wx_date)
+    fuel, _ = inputs.prepare_fuel_type(fuel_type, convert_fuel_type_codes)
+    fuel_mask = inputs.fuel_mask_of(fuel)
+    clips = []
+    for index, field in enumerate(inputs.MODEL_INPUTS, start=2):
+        if field == 'elevation':
+            continue
+        supplied = inputs.coerce_input(field, input_list[index], default=inputs.NORMALISED_INPUTS.get(field))
+        corrected, clip = validate_input_range(
+            field, supplied, shape=shape, fuel_mask=fuel_mask, out_of_range=range_policy,
+        )
+        if clip is not None:
+            clips.append(clip)
+        if corrected is supplied:
+            continue
+        if isinstance(input_list[index], np.ndarray) or corrected.size != 1:
+            input_list[index] = corrected
+        else:
+            input_list[index] = np.nan if np.ma.is_masked(corrected) else corrected.item()
+    inputs.warn_input_range_clips(tuple(clips))
 
-    # If more than one array, verify they are all the same shape
-    if len(array_indices) > 1:
-        shapes = {arr.shape for arr in array_list}
-        if len(shapes) > 1:
-            raise ValueError(f'All arrays must have the same dimensions. '
-                             f'The following range of dimensions exists: {shapes}')
+    # An override can be the only raster. Give each worker a model raster
+    # as a broadcast view so it retains the override's per-cell shape.
+    if not any(isinstance(value, np.ndarray) for value in input_list[:2 + len(inputs.MODEL_INPUTS)]):
+        input_list[0] = np.broadcast_to(fuel_type, shape)
+
+    # Split the corrected arrays. Workers see only valid, masked or missing inputs.
+    array_indices = [i for i, value in enumerate(input_list) if isinstance(value, np.ndarray)]
+    nonarray_indices = [i for i in range(len(input_list)) if i not in array_indices]
+    array_list = [input_list[i] for i in array_indices]
 
     # Verify num_processors is greater than 1
     if num_processors < 2:
