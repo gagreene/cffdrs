@@ -542,7 +542,7 @@ class FBP:
             fuel_type=self.fuel_type, ros_params=self.rosParams, gcf=self.gcf,
             isz=self.isz, sf=self.sf, pc=self.pc, pdf=self.pdf, bui=self.bui,
             fF=self.fF, wd=self.wd, aspect=self.aspect, ws=self.ws,
-            ref_array=self.ref_array,
+            ref_array=self.ref_array, slope=self.slope,
         )
         # ISIRSIBEResult field names match the facade attribute names by contract.
         for key, value in result._asdict().items():

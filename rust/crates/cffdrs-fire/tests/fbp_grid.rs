@@ -871,6 +871,43 @@ fn same(a: f64, b: f64) -> bool {
 // ---- other tests ----
 
 #[test]
+fn flat_slope_uses_input_wind_in_fused_and_planned_runs() {
+    let mut d = data(6, &[2]);
+    d.cols[SLOPE] = vec![0.0, 0.0, 0.0, 0.0, 10.0, 0.0];
+    d.cols[ASPECT] = vec![0.0, 137.0, f64::NAN, f64::NAN, f64::NAN, 137.0];
+    d.cols[WS] = vec![20.125, 20.125, 20.125, 0.0, 20.125, 20.125];
+    d.cols[WD] = vec![14.0; 6];
+    d.cols[11] = vec![0.0, 0.0, 0.0, 0.0, 90.0, f64::NAN];
+    d.cols[12] = vec![80.0; 6];
+    let fields = [
+        Field::Wse1,
+        Field::Wse,
+        Field::Wsx,
+        Field::Wsy,
+        Field::Wsv,
+        Field::Raz,
+        Field::Hros,
+    ];
+    let staged = planned(&d, 50.0, &fields, 1);
+    let fused = fused(&d, 50.0, &fields, 1);
+    assert_grids_same(&staged, &fused, &fields, "flat terrain across stages");
+    for field in fields {
+        let values = staged.get(field).unwrap();
+        assert_same(&values[..3], &[values[0]; 3], field.name());
+    }
+    assert_eq!(staged.get(Field::Wse1).unwrap()[..4], [0.0; 4]);
+    assert_eq!(staged.get(Field::Wse).unwrap()[..4], [0.0; 4]);
+    assert_eq!(
+        staged.get(Field::Wsv).unwrap()[..4],
+        [20.125, 20.125, 20.125, 0.0]
+    );
+    assert_eq!(staged.get(Field::Raz).unwrap()[3], 0.0);
+    assert!(staged.get(Field::Wsv).unwrap()[4..]
+        .iter()
+        .all(|v| v.is_nan()));
+}
+
+#[test]
 fn stepwise_equals_fused() {
     let d = data(1_013, &MIXED);
     for threads in [1, 4] {

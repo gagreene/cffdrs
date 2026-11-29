@@ -72,7 +72,8 @@ def calc_isi_rsi_be(*,
                     wd: MaskedArray,
                     aspect: MaskedArray,
                     ws: MaskedArray,
-                    ref_array: MaskedArray) -> ISIRSIBEResult:
+                    ref_array: MaskedArray,
+                    slope: MaskedArray | None = None) -> ISIRSIBEResult:
     """Compute slope-/wind-adjusted ISI, rate of spread (RSI), and BUI effect (BE).
 
     Allocates the per-cell fuel-type coefficient arrays (a, b, c, q, bui0, be_max)
@@ -150,8 +151,20 @@ def calc_isi_rsi_be(*,
         isf = mask.where(m12_mask, isf_blended_m12, isf_final)
         isf = mask.where(m34_mask, isf_blended_m34, isf)
 
+        # On flat ground ISF is exactly ISZ. Check the fuel inputs directly:
+        # the inverse can be undefined when grass curing rounds to zero.
+        flat = None
+        if slope is not None:
+            flat = mask.filled(
+                (slope == 0) & (sf == 1) & (fuel_type >= 1) & (fuel_type <= 18)
+                & np.isfinite(isz) & np.isfinite(fF) & np.isfinite(rsz)
+                & mask.where(m34_mask, np.isfinite(pdf), True),
+                False,
+            )
+            isf = mask.where(flat, isz, isf)
+
         # Wind and slope adjusted ISI
-        sw = calc_slope_wind_isi(isf=isf, fF=fF, wd=wd, aspect=aspect, ws=ws)
+        sw = calc_slope_wind_isi(isf=isf, fF=fF, wd=wd, aspect=aspect, ws=ws, flat=flat)
         isi = sw.isi
         bisi = sw.bisi
 
@@ -259,7 +272,8 @@ def calc_slope_wind_isi(*,
                         fF: MaskedArray,
                         wd: MaskedArray,
                         aspect: MaskedArray,
-                        ws: MaskedArray) -> SlopeWindISI:
+                        ws: MaskedArray,
+                        flat: np.ndarray | None = None) -> SlopeWindISI:
     """Compute slope-equivalent wind, net wind vectors, RAZ, and wind-adjusted ISI."""
     with np.errstate(invalid='ignore', divide='ignore'):
         # Calculate slope-equivalent wind speeds using two formulas
@@ -271,6 +285,8 @@ def calc_slope_wind_isi(*,
         )
 
         # Assign slope equivalent wind speed
+        if flat is not None:
+            wse1 = mask.where(flat, 0.0, wse1)
         wse = mask.where(wse1 <= 40, wse1, wse2)
 
         # Compute directional components for wind and slope
@@ -280,9 +296,19 @@ def calc_slope_wind_isi(*,
         cos_asp = mask.cos(np.radians(aspect))
 
         # Net wind vectors
-        wsx = ws * sin_wd + wse * sin_asp
-        wsy = ws * cos_wd + wse * cos_asp
-        wsv = mask.sqrt(wsx ** 2 + wsy ** 2)
+        wind_x = ws * sin_wd
+        wind_y = ws * cos_wd
+        wsx = wind_x + wse * sin_asp
+        wsy = wind_y + wse * cos_asp
+        if flat is None:
+            wsv = mask.sqrt(wsx ** 2 + wsy ** 2)
+        else:
+            wsx = mask.where(flat, wind_x, wsx)
+            wsy = mask.where(flat, wind_y, wsy)
+            # Use the input speed exactly. Projecting to two components and
+            # taking their magnitude can round even with zero slope wind.
+            flat_with_heading = flat & mask.filled(np.isfinite(wd), False)
+            wsv = mask.where(flat_with_heading, ws, mask.sqrt(wsx ** 2 + wsy ** 2))
 
         # Wind azimuth calculation (RAZ)
         acos_val = mask.clip(wsy / wsv, -1, 1)

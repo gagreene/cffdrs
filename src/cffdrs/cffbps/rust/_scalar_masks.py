@@ -53,7 +53,7 @@ class ScalarMasks:
             if name == 'fmc':
                 self.date_nan.add('fme')
 
-    def stage(self, name, fuel, percentile):
+    def stage(self, name, fuel, percentile, *, flat_wind=False):
         m = self.fields
         self.produced.add(name)
         code = int(fuel.data.item())
@@ -89,7 +89,7 @@ class ScalarMasks:
             put('rsf', any_mask('rsz', 'sf'))
             put('isf', code not in range(1, 19) or any_mask('rsf', 'pdf' if code in (12, 13) else 'rsf'))
             put('wse1 wse2 wse', any_mask('isf', 'fF'))
-            put('wsx wsy wsv raz fW bfw', any_mask('wse', 'ws', 'wd', 'aspect'))
+            put('wsx wsy wsv raz fW bfw', any_mask('wse', 'ws', 'wd') or (not flat_wind and any_mask('aspect')))
             put('isi bisi', any_mask('fF', 'wsv'))
             mixture = ('pdf',) if code in (12, 13) else mixture
             put('rsi brsi', invalid or any_mask('isi', *mixture))

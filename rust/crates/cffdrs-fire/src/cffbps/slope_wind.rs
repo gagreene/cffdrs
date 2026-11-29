@@ -111,16 +111,26 @@ pub(crate) fn calc_isi_rsi_be(
         _ => rsz_core,
     };
 
-    let rsf_c2 = rsz_c2 * sf;
-    let rsf_d1 = rsz_d1 * sf;
     let rsf = rsz * sf;
 
-    let isf_c2_core = isf_core(1.0 - (rsf_c2 / c2.a).powf(1.0 / c2.c), c2.b);
-    let isf_d1_core = isf_core(1.0 - (rsf_d1 / d1.a).powf(1.0 / d1.c), d1.b);
-    let isf_m34_core = isf_core(1.0 - (rsf / a).powf(1.0 / c), b);
-    let isf = if m12 {
+    // On flat ground ISF is exactly ISZ. Keep the fuel and moisture inputs'
+    // existing missing-data behavior when deciding which cells can use ISZ.
+    let flat = n.slope == 0.0
+        && sf == 1.0
+        && ft.is_modeled()
+        && isz.is_finite()
+        && f_f.is_finite()
+        && rsz.is_finite()
+        && (!m34 || pdf.is_finite());
+    let isf = if flat {
+        isz
+    } else if m12 {
+        let isf_c2_core = isf_core(1.0 - (rsz_c2 * sf / c2.a).powf(1.0 / c2.c), c2.b);
+        let isf_d1_core = isf_core(1.0 - (rsz_d1 * sf / d1.a).powf(1.0 / d1.c), d1.b);
         (pc / 100.0) * isf_c2_core + (1.0 - pc / 100.0) * isf_d1_core
     } else if m34 {
+        let isf_m34_core = isf_core(1.0 - (rsf / a).powf(1.0 / c), b);
+        let isf_d1_core = isf_core(1.0 - (rsz_d1 * sf / d1.a).powf(1.0 / d1.c), d1.b);
         (pdf / 100.0) * isf_m34_core + (1.0 - pdf / 100.0) * isf_d1_core
     } else {
         let numer = if o1 {
@@ -131,7 +141,7 @@ pub(crate) fn calc_isi_rsi_be(
         isf_core(numer, b)
     };
 
-    let sw = calc_slope_wind_isi(isf, f_f, wd, aspect, ws);
+    let sw = calc_slope_wind_isi(isf, f_f, wd, aspect, ws, flat);
     let isi = sw.isi;
     let bisi = sw.bisi;
 
@@ -217,8 +227,13 @@ pub(crate) fn calc_slope_wind_isi(
     wd: f64,
     aspect: f64,
     ws: f64,
+    flat: bool,
 ) -> SlopeWindIsi {
-    let wse1 = (1.0 / 0.05039) * (isf / (0.208 * f_f)).ln();
+    let wse1 = if flat {
+        0.0
+    } else {
+        (1.0 / 0.05039) * (isf / (0.208 * f_f)).ln()
+    };
     let wse2 = if isf.is_nan() {
         // masked isf keeps its mask through the where() — never the cap
         f64::NAN
@@ -230,10 +245,18 @@ pub(crate) fn calc_slope_wind_isi(
     let wse = if wse1 <= 40.0 { wse1 } else { wse2 };
 
     let (sin_wd, cos_wd) = (wd.to_radians().sin(), wd.to_radians().cos());
-    let (sin_asp, cos_asp) = (aspect.to_radians().sin(), aspect.to_radians().cos());
-    let wsx = ws * sin_wd + wse * sin_asp;
-    let wsy = ws * cos_wd + wse * cos_asp;
-    let wsv = (wsx * wsx + wsy * wsy).sqrt();
+    let wind_x = ws * sin_wd;
+    let wind_y = ws * cos_wd;
+    let (wsx, wsy, wsv) = if flat {
+        // Keep exactly the input speed, because the component magnitude can
+        // round even with zero slope wind. Missing direction stays missing.
+        (wind_x, wind_y, if wd.is_finite() { ws } else { f64::NAN })
+    } else {
+        let (sin_asp, cos_asp) = (aspect.to_radians().sin(), aspect.to_radians().cos());
+        let wsx = wind_x + wse * sin_asp;
+        let wsy = wind_y + wse * cos_asp;
+        (wsx, wsy, (wsx * wsx + wsy * wsy).sqrt())
+    };
 
     let acos_val = (wsy / wsv).clamp(-1.0, 1.0);
     let angle_deg = acos_val.acos().to_degrees();

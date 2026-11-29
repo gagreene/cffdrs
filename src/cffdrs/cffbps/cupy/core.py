@@ -605,19 +605,21 @@ class FBP:
         cfb = cp.where(delta_ros < -3086, 0.0, 1 - cp.exp(-0.23 * delta_ros))
         return self._sanitize_cfb(cp.where(crowning, cfb, 0.0))
 
-    def _calcISI_slopeWind_vectorized(self) -> None:
+    def _calcISI_slopeWind_vectorized(self, flat_terrain: cp.ndarray) -> None:
         """
         Vectorized slope and wind adjustment function for ISI and RSI.
         Uses CuPy to compute slope-equivalent wind and directional vectors across all cells.
         """
+        flat = flat_terrain & cp.isfinite(self.isf)
         # Calculate slope-equivalent wind speeds using two formulas
         # with cp.errstate(divide='ignore', invalid='ignore'):
-        self.wse1 = (1 / 0.05039) * cp.log(self.isf / (0.208 * self.fF))
+        self.wse1 = cp.where(flat, 0.0, (1 / 0.05039) * cp.log(self.isf / (0.208 * self.fF)))
         self.wse2 = cp.where(
             self.isf < 0.999 * 2.496 * self.fF,
             28 - (1 / 0.0818) * cp.log(1 - (self.isf / (2.496 * self.fF))),
             112.45  # cap maximum WSE
         )
+        self.wse2 = cp.where(flat_terrain & ~flat, cp.nan, self.wse2)
 
         # Assign slope equivalent wind speed
         self.wse = cp.where(self.wse1 <= 40, self.wse1, self.wse2)
@@ -629,9 +631,13 @@ class FBP:
         cos_asp = cp.cos(cp.radians(self.aspect))
 
         # Net wind vectors
-        self.wsx = self.ws * sin_wd + self.wse * sin_asp
-        self.wsy = self.ws * cos_wd + self.wse * cos_asp
-        self.wsv = cp.sqrt(self.wsx ** 2 + self.wsy ** 2)
+        wind_x = self.ws * sin_wd
+        wind_y = self.ws * cos_wd
+        self.wsx = cp.where(flat, wind_x, wind_x + self.wse * sin_asp)
+        self.wsy = cp.where(flat, wind_y, wind_y + self.wse * cos_asp)
+        self.wsv = cp.where(
+            flat & cp.isfinite(self.wd), cp.abs(self.ws), cp.sqrt(self.wsx ** 2 + self.wsy ** 2)
+        )
 
         # Wind azimuth calculation (RAZ)
         acos_val = cp.clip(self.wsy / self.wsv, -1, 1)
@@ -641,6 +647,7 @@ class FBP:
             360 - cp.degrees(angle_rad),
             cp.degrees(angle_rad)
         )
+        self.raz = cp.where(flat & (self.wsv == 0), 0.0, self.raz)
 
         # Compute head fire and backfire wind function
         self.fW = cp.where(
@@ -1106,8 +1113,15 @@ class FBP:
         self.isf = cp.where(m34_mask, isf_blended_m34, self.isf)
         del isf_numer, isf_final
 
+        # On flat ground ISF is exactly ISZ. Check the fuel inputs directly:
+        # the inverse can be undefined when grass curing rounds to zero.
+        flat_terrain = (self.slope == 0) & (self.sf == 1) & (ft >= 1) & (ft <= 18)
+        flat = (flat_terrain & cp.isfinite(self.isz) & cp.isfinite(self.fF) & cp.isfinite(self.rsz)
+                & (~m34_mask | cp.isfinite(self.pdf)))
+        self.isf = cp.where(flat_terrain, cp.where(flat, self.isz, cp.nan), self.isf)
+
         # Wind and slope adjusted ISI
-        self._calcISI_slopeWind_vectorized()
+        self._calcISI_slopeWind_vectorized(flat_terrain)
 
         # Final RSI and BRSI
         rsi_c2 = c2[0] * cp.power(1 - cp.exp(-c2[1] * self.isi), c2[2])
