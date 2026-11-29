@@ -36,7 +36,7 @@ releases where an interpreter needs them).
 | Component | Supported | Checked by |
 |---|---|---|
 | CPython | 3.11, 3.12, 3.13, 3.14 (`requires-python >= 3.11`; Python 3.10 is no longer supported) | CI runs the full suite on 3.12 for every PR; the release workflow smoke-tests the wheel on 3.11-3.14 on each platform |
-| Wheels | one `cp311-abi3` wheel per platform: Linux x86-64 and aarch64/ARM64 (manylinux 2_17), macOS x86-64 and arm64, Windows x86-64 | release workflow (manual dispatch or tag) |
+| Wheels | one `cp311-abi3` wheel per platform: Linux x86-64 and ARM64 (manylinux 2_17), macOS x86-64 and ARM64, Windows x86-64 and ARM64 | release workflow (manual dispatch or tag) |
 | Rust, building from source | **1.78 or newer** (the MSRV) | CI builds with the MSRV toolchain on every PR; consumers of the wheel need no Rust |
 | Rust crate `cffdrs-fire` | 1.78 or newer, no runtime dependencies | CI |
 | PyO3 / rust-numpy | 0.27 | `Cargo.lock` |
