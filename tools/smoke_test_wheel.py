@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import sysconfig
 import tomllib
 from importlib.metadata import distribution
 from pathlib import Path
@@ -80,6 +81,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path)
     parser.add_argument("--core-manifest", type=Path)
+    parser.add_argument("--expected-platform")
     options = parser.parse_args()
     if options.wheel:
         assert distribution("cffdrs-fire").version == options.wheel.name.split("-")[1]
@@ -90,6 +92,13 @@ def main() -> None:
     assert wheel_metadata is not None and any(
         line.startswith("Tag: cp311-abi3-") for line in wheel_metadata.splitlines()
     ), f"installed wheel does not contain a cp311-abi3 tag: {wheel_metadata}"
+    if options.expected_platform:
+        tag = f"cp311-abi3-{options.expected_platform}"
+        interpreter_platform = sysconfig.get_platform().replace("-", "_")
+        assert interpreter_platform == options.expected_platform, interpreter_platform
+        assert f"Tag: {tag}" in wheel_metadata.splitlines(), wheel_metadata
+        if options.wheel:
+            assert options.wheel.name.endswith(f"-{tag}.whl"), options.wheel.name
     location = cffdrs.__file__.replace("\\", "/")
     if "site-packages" not in location:
         raise SystemExit(f"cffdrs was imported from {location}, not an installed wheel")

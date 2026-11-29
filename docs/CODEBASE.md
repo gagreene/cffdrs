@@ -593,8 +593,8 @@ A prebuilt wheel avoids Rust compiler installation for Python consumers. Source
 builds require Rust 1.78 or newer (the MSRV, enforced in CI) and platform build tools.
 The ABI3 wheel tag is cp311-abi3 (PyO3 0.27); supported Python is 3.11-3.14
 (`requires-python >= 3.11`), CI runs the suite on 3.12 and the release workflow
-smoke-tests wheels on 3.11-3.14 for Linux x86-64 and aarch64/ARM64, macOS x86-64 and arm64, and Windows
-x86-64. Future CPython ABI compatibility
+smoke-tests x86-64 and ARM64 wheels on Linux, macOS, and Windows on Python
+3.11–3.14. Future CPython ABI compatibility
 is not certification of future NumPy/SciPy dependencies. Free-threaded builds
 are unsupported.
 
