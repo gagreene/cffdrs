@@ -707,7 +707,7 @@ impl FbpGrid {
     ///
     /// # Errors
     ///
-    /// The checks of [`run_grid_fields`], in
+    /// The checks of [`super::grid::run_grid_fields`], in
     /// its order: [`GridError::InvalidDate`], [`GridError::LengthMismatch`],
     /// [`GridError::InfiniteDj`].
     pub fn new(input: &GridInput<'_>, out_request: &[Field]) -> Result<Self, GridError> {
@@ -840,7 +840,7 @@ impl FbpGrid {
     ///
     /// # Errors
     ///
-    /// The errors of [`run_grid_fields`]; the
+    /// The errors of [`super::grid::run_grid_fields`]; the
     /// stored inputs were validated already, so none is expected.
     pub fn run_fused(&mut self, threads: usize) -> Result<(), GridError> {
         self.discard_computed();

@@ -6,6 +6,27 @@ import pytest
 from cffdrs.cffbps import InputRangeError, InputRangeWarning
 from cffdrs.cffbps.python import parallel
 
+# ---- helpers ----
+
+class InlinePool:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def __init__(self, size):
+        pass
+
+    def close(self):
+        pass
+
+    def join(self):
+        pass
+
+    def starmap(self, function, inputs):
+        return [function(*args) for args in inputs]
+
 
 def _grid_inputs():
     return dict(fuel_type=np.full((1, 2, 2), 2), wx_date=20230715, lat=55.0, long=-110.0,
@@ -51,25 +72,6 @@ def test_override_only_raster_still_reports_grid_coordinates():
 
 
 def test_multiprocessing_clip_reports_once_for_the_grid(monkeypatch):
-    class InlinePool:
-        def __init__(self, size):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def close(self):
-            pass
-
-        def join(self):
-            pass
-
-        def starmap(self, function, inputs):
-            return [function(*args) for args in inputs]
-
     monkeypatch.setattr(parallel, "Pool", InlinePool)
     with pytest.warns(InputRangeWarning) as caught:
         actual = parallel.fbpMultiprocessArray(**_grid_inputs(), out_of_range="clip")
@@ -79,6 +81,17 @@ def test_multiprocessing_clip_reports_once_for_the_grid(monkeypatch):
     valid["ws"] = valid["ws"].clip(min=0.0)
     expected = parallel.fbpMultiprocessArray(**valid)
     np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("field", ["d0", "dj"])
+def test_multiprocessing_preserves_cells_in_override_only_rasters(monkeypatch, field):
+    monkeypatch.setattr(parallel, "Pool", InlinePool)
+    values = np.array([[[120, 160], [195, 215]]])
+    args = _grid_inputs() | {field: values, "fuel_type": 2, "ws": 20.0, "out_request": ["fmc"], "block_size": 2}
+    actual = parallel.fbpMultiprocessArray(**args)
+    expected = parallel.fbpMultiprocessArray(**(args | {"fuel_type": np.full(values.shape, 2)}))
+    np.testing.assert_array_equal(actual, expected)
+    assert np.unique(actual[0]).size > 1
 
 
 def test_multiprocessing_reuses_valid_input_buffers(monkeypatch):

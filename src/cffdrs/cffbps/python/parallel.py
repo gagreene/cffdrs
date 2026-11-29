@@ -243,6 +243,11 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
             input_list[index] = np.nan if np.ma.is_masked(corrected) else corrected.item()
     inputs.warn_input_range_clips(tuple(clips))
 
+    # An override can be the only raster. Give each worker a model raster
+    # as a broadcast view so it retains the override's per-cell shape.
+    if not any(isinstance(value, np.ndarray) for value in input_list[:2 + len(inputs.MODEL_INPUTS)]):
+        input_list[0] = np.broadcast_to(fuel_type, shape)
+
     # Split the corrected arrays. Workers see only valid, masked or missing inputs.
     array_indices = [i for i, value in enumerate(input_list) if isinstance(value, np.ndarray)]
     nonarray_indices = [i for i in range(len(input_list)) if i not in array_indices]
