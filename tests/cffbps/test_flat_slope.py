@@ -25,6 +25,31 @@ def test_flat_grass_with_tiny_positive_curing_has_valid_wind(backend_fbp):
     assert result['wsv'] == 20.125
 
 
+@pytest.mark.parametrize(('field', 'value'), [
+    ('ffmc', 102.0), ('ffmc', np.inf), ('fF', np.inf), ('isz', np.inf), ('isz', -2.0),
+])
+def test_flat_invalid_moisture_keeps_the_aspect_mask(backend_fbp, field, value):
+    fbp = backend_fbp()
+    fields = ['wsv', 'hros', 'hfi', 'fi_class']
+    fbp.initialize(
+        **BASE, ffmc=value if field == 'ffmc' else 90.0, slope=0.0,
+        aspect=np.nan, ws=20.125, wd=14.0, out_request=fields,
+    )
+    if field == 'ffmc':
+        result = fbp.runFBP()
+    else:
+        fbp.invertWindAspect()
+        fbp.calcSF()
+        fbp.calcISZ()
+        fbp.setParams({field: value})
+        for stage in INTENSITY_STAGES[1:]:
+            getattr(fbp, stage)()
+        result = fbp.getParams(fields)
+
+    assert result == [0.0] * len(fields)
+    assert all(type(output) is float for output in result)
+
+
 @pytest.mark.parametrize(('route', 'fuel', 'bui'), [
     ('fused', 2, 0.0), ('fused', 9, 40.0),
     ('staged', 2, 0.0), ('staged', 9, 40.0), ('injected_sf', 2, 0.0),
@@ -55,6 +80,25 @@ def test_flat_no_spread_keeps_its_intensity_class(backend_fbp, fuel, bui, route)
             assert fi_class == 0.0 and type(fi_class) is float
         else:
             assert fi_class == -99 and type(fi_class) is int
+
+
+@pytest.mark.parametrize('fused', [False, True])
+def test_flat_scalar_internal_wind_diagnostic_keeps_public_liveness(fused):
+    from cffdrs.cffbps.rust import FBP
+
+    fbp = FBP()
+    fbp.initialize(**BASE, ffmc=90.0, slope=0.0, aspect=np.nan, ws=20.125, wd=14.0, out_request=['hros'])
+    assert fbp.getParams(['wsy']) == [0.0]
+    if fused:
+        fbp.runFBP()
+    else:
+        for stage in ('invertWindAspect', 'calcSF', 'calcISZ', 'calcISI_RSI_BE'):
+            getattr(fbp, stage)()
+    with pytest.raises(ValueError, match='freed'):
+        fbp.getParams(['wsy'])
+    if not fused:
+        fbp.setParams({'wsy': 10.0})
+        assert fbp.getParams(['wsy']) == [10.0]
 
 
 @pytest.mark.parametrize('ffmc', [0.0, 90.0])

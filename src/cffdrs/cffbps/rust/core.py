@@ -140,21 +140,16 @@ class FBP:
         self._scalar_masks = (None if self.return_array else
                               ScalarMasks(self._inputs, self._fuel, self._overrides))
 
-    def _scalar_flat_slope(self):
-        slope = self._inputs['slope']
-        return not np.ma.is_masked(slope) and slope.item() == 0
+    def _scalar_wind_ignores_aspect(self):
+        # A finite native projection despite a missing aspect means the
+        # wind stage selected the flat-ground path with valid inputs.
+        return self._scalar_masks.fields['aspect'] and np.isfinite(self._grid.get('wsy').item())
 
     def _stage(self, name):
         self._require()
         if self._accel_fused:
             self._grid.run_stage(name)  # raises the native AfterFused error
         masks = self._scalar_masks
-        # Read the current slope factor before running the stage, which can
-        # free it. A staged caller can set it independently of the slope.
-        flat_wind = (
-            name == 'calcISI_RSI_BE' and masks is not None and masks.fields['aspect']
-            and self._scalar_flat_slope() and self._grid.get('sf').item() == 1.0
-        )
         if name == 'calcAccelParam' and np.ma.getmaskarray(self._fuel).any():
             codes = np.broadcast_to(self._fuel.data, self._grid.shape or (1,))
             # Python computes closed acceleration only for valid models present
@@ -167,6 +162,7 @@ class FBP:
         else:
             self._grid.run_stage(name)
         if masks is not None:
+            flat_wind = name == 'calcISI_RSI_BE' and self._scalar_wind_ignores_aspect()
             masks.stage(name, self._fuel, _percentile(self.percentile_growth), flat_wind=flat_wind)
         for field in _STAGE_WRITES[name]:
             self._injected.pop(field, None)
@@ -204,6 +200,12 @@ class FBP:
             if name not in valid_outputs:
                 results.append(np.nan)
                 continue
+            # The private scalar diagnostic has no stage readers. Preserve
+            # its normal lifetime for callers who did not request it.
+            if (name == 'wsy' and self._hidden_wsy and name not in self._injected
+                    and (self._accel_fused or 'calcISI_RSI_BE' in self._scalar_masks.produced)):
+                raise ValueError('wsy was freed after the last planned stage reading it ran; '
+                                 'add it to out_request to read it')
             # Even fuel_type must surface native lifecycle errors before exporting metadata.
             result = self._grid.get(name)
             dtype = None
@@ -272,16 +274,19 @@ class FBP:
         shape = prepared.ref_array.shape if prepared.return_array else ()
         values = {name: self._boundary(getattr(verified, name), shape) for name in _INPUTS}
         overrides = {name: getattr(verified, name) for name in ('d0', 'dj', 'fmc')}
+        # Keep the native projection available for scalar mask provenance.
+        hidden_wsy = not prepared.return_array and 'wsy' not in request
         grid = _rust.FbpGrid(
             fuel_type=self._fuel_boundary(verified.fuel_type, shape), **values, wx_date=wx_date,
             percentile_growth=_percentile(percentile_growth),
             d0=self._boundary(overrides['d0'], shape), dj=self._boundary(overrides['dj'], shape),
             fmc=self._boundary(overrides['fmc'], shape),
-            out_request=request, threads=threads)
+            out_request=[*request, 'wsy'] if hidden_wsy else request, threads=threads)
         object.__setattr__(self, '_grid', grid)
         object.__setattr__(self, 'wx_date', wx_date)
         object.__setattr__(self, 'percentile_growth', percentile_growth)
         self.out_request = request
+        self._hidden_wsy = hidden_wsy
         self.convert_fuel_type_codes = convert_fuel_type_codes
         self.return_array = prepared.return_array
         self._fuel = verified.fuel_type.copy()
@@ -314,7 +319,7 @@ class FBP:
         self.reset()
         self._grid.run()
         if self._scalar_masks is not None:
-            flat_wind = self._scalar_flat_slope()
+            flat_wind = self._scalar_wind_ignores_aspect()
             for stage in _STAGE_WRITES:
                 self._scalar_masks.stage(
                     stage, self._fuel, _percentile(self.percentile_growth), flat_wind=flat_wind,
