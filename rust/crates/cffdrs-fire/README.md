@@ -1,20 +1,59 @@
 # cffdrs-fire
 
-Pure-Rust implementation of the **Fire Behaviour Prediction (FBP) system** of the Canadian Forest Fire Danger
-Rating System (CFFDRS): a scalar core for one cell, a grid pass, and the 23 pipeline stages that can be run one at a
-time over a whole grid. It has no dependencies and forbids `unsafe` code. The minimum supported Rust version is 1.78.
+Pure-Rust implementation of the Canadian Forest Fire Danger Rating System
+(CFFDRS) **Fire Behaviour Prediction (FBP)** and **Fire Weather Index (FWI)**
+systems. The `cffbps` module provides single-cell, grid, and staged FBP calculations.
+The `cffwis` module provides scalar FWI calculations. The crate has no runtime
+dependencies, forbids `unsafe` code, and supports Rust 1.78 and later.
 
 It mirrors the Python package [`cffdrs-fire`](https://pypi.org/project/cffdrs-fire/) function by function (that
 package is the reference and bundles this crate as its optional Rust backend) and is validated against the same
-golden fixtures. Floating-point results agree with the Python reference to a relative tolerance of 1e-9, and integer
-results agree exactly. Only the FBP system is implemented here: the Fire Weather Index (FWI) system is Python-only.
+golden fixtures. The FWI calculations cover daily indices, recursive hourly FFMC,
+Lawson interpolation, and spring startup DC. The scalar FWI parity tests use a
+relative tolerance of 1e-9 and an absolute tolerance of 1e-10 for finite results.
+Version 0.5.0 adds the two Rust
+namespaces. Earlier FBP imports such as `cffdrs_fire::fbp` remain available.
 
 ```toml
 [dependencies]
-cffdrs-fire = "0.4"
+cffdrs-fire = "0.5"
+```
+
+## Weather indices and fire behaviour
+
+```rust
+use cffdrs_fire::{cffbps, cffwis};
+
+let weather = cffwis::FfmcWeather {
+    temperature_c: 20.0, relative_humidity_pct: 50.0, wind_kmh: 10.0, precipitation_mm: 0.0,
+};
+let mut input = cffbps::fbp::FbpInput::new(2, 20260715);
+input.lat = 55.0;
+input.long = -115.0;
+input.elevation = 500.0;
+input.slope_pct = 0.0;
+input.aspect_deg = 0.0;
+input.ws = weather.wind_kmh;
+input.wd = 270.0;
+input.ffmc = cffwis::daily_ffmc(85.0, weather);
+input.bui = cffwis::daily_bui(35.0, 250.0);
+assert!(cffbps::fbp::run(&input).hros.is_finite());
+```
+
+Map independent observations across stations. For a time series, pass each updated moisture code into the next step.
+
+```rust
+use cffdrs_fire::cffwis::daily_dsr;
+let severities: Vec<_> = [1.0, 2.0].into_iter().map(daily_dsr).collect();
+assert!(severities[1] > severities[0]);
 ```
 
 ## One cell
+
+Use `cffdrs_fire::cffbps::fbp::try_run(&input)` for checked caller inputs. It
+reports the input name, allowed bounds, invalid count and sample values.
+Grid creation and input updates also check ranges. The existing infallible
+`run(&input)` is available for prepared scalar inputs.
 
 ```rust
 use cffdrs_fire::fbp::{run, FbpInput};

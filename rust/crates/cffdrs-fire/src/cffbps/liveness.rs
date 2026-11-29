@@ -4,11 +4,11 @@
 //! and have not run yet. The count only depends on which stages are planned
 //! and which of them have run at least once, never on the order they ran in,
 //! so a caller may run the planned stages in any order. A field whose count is
-//! zero has no planned reader left: [`FbpGrid`](crate::fbp_grid::FbpGrid)
+//! zero has no planned reader left: [`FbpGrid`](crate::cffbps::fbp_grid::FbpGrid)
 //! drops it (or never stores it) unless the caller asked to keep it.
 
-use crate::field::Field;
-use crate::stage::Stage;
+use super::field::Field;
+use super::stage::Stage;
 
 /// The planned stages, which of them have run, and how many planned readers
 /// each field still has.
@@ -103,9 +103,9 @@ impl Liveness {
 
 #[cfg(test)]
 mod tests {
+    use super::super::field::Field;
+    use super::super::stage::Stage;
     use super::Liveness;
-    use crate::field::Field;
-    use crate::stage::Stage;
 
     // ---- field tests ----
     #[test]

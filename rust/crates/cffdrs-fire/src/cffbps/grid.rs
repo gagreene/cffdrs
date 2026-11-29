@@ -2,12 +2,12 @@
 //! weather step, producing any of the per-cell fields ([`run_grid_fields`]) or
 //! the behaviour grids a fire-growth engine consumes ([`run_grid`]).
 
-use crate::fbp::{run, FbpInput, FbpResult};
-use crate::field::Field;
-use crate::foliar_moisture::{is_leap_year, is_valid_wx_date};
-use crate::fuel::FuelType;
-use crate::stage::Stage;
-use crate::state::CellState;
+use super::fbp::{run, FbpInput, FbpResult};
+use super::field::Field;
+use super::foliar_moisture::{is_leap_year, is_valid_wx_date};
+use super::fuel::FuelType;
+use super::stage::Stage;
+use super::state::CellState;
 use std::fmt;
 use std::sync::Mutex;
 
@@ -215,6 +215,8 @@ pub struct GridInput<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GridError {
+    /// An eligible input exceeds its range beyond rounding tolerance.
+    InputRange(super::input_range::InputRangeError),
     /// A per-cell slice ([`PerCell::Cells`]) has a different length than `fuel_type`.
     LengthMismatch {
         /// Name of the offending [`GridInput`] field (for example `"lat"`).
@@ -229,7 +231,7 @@ pub enum GridError {
     /// A supplied `dj` override contains an unmasked infinity, which has no
     /// day of year (it is rejected, not clipped).
     InfiniteDj,
-    /// [`crate::fbp_grid::FbpGrid::set_override`] was given a field other
+    /// [`crate::cffbps::fbp_grid::FbpGrid::set_override`] was given a field other
     /// than [`Field::D0Override`], [`Field::DjOverride`] or [`Field::FmcOverride`].
     NotAnOverride(Field),
 }
@@ -242,6 +244,7 @@ impl fmt::Display for GridError {
                 expected,
                 found,
             } => write!(f, "{name} has {found} values but fuel_type has {expected}"),
+            GridError::InputRange(err) => err.fmt(f),
             GridError::InvalidDate(d) => {
                 write!(f, "wx_date {d} is not a valid YYYYMMDD calendar date")
             }
@@ -802,6 +805,37 @@ pub(crate) fn resolve_dj(
     }
 }
 
+pub(crate) fn run_checked_fields(
+    input: &GridInput<'_>,
+    fields: &[Field],
+    threads: usize,
+    non_modeled: NonModeled,
+    (dj, dj_override_clipped): (Option<OwnedPerCell>, usize),
+) -> GridFields {
+    let mut unique: Vec<Field> = Vec::with_capacity(fields.len());
+    for &f in fields {
+        if !unique.contains(&f) {
+            unique.push(f);
+        }
+    }
+    let n = input.fuel_type.len();
+    let mut out: Vec<Vec<f64>> = vec![vec![f64::NAN; n]; unique.len()];
+    let pass = Pass {
+        input,
+        dj,
+        staged: unique.iter().any(|f| !f.is_output()),
+        fields: unique,
+        non_modeled,
+    };
+    if !pass.fields.is_empty() {
+        fill_threaded(&pass, n, threads, &mut out);
+    }
+    GridFields {
+        fields: pass.fields.into_iter().zip(out).collect(),
+        dj_override_clipped,
+    }
+}
+
 /// The grid pass for a fire-growth engine: the ten [`BehaviourGrids`] for
 /// every cell. One call per weather step; non-modeled cells (codes outside
 /// 1..18) yield NaN behaviour, which engines exclude via their burnable masks.
@@ -860,11 +894,11 @@ pub fn run_grid(input: &GridInput<'_>) -> Result<BehaviourGrids, GridError> {
 
 /// The grid pass: computes the requested `fields` for every cell.
 ///
-/// Each cell is the scalar [`crate::fbp::run`] of its inputs, with the
+/// Each cell is the scalar [`crate::cffbps::fbp::run`] of its inputs, with the
 /// explicit `d0` / `dj` overrides of [`GridInput`] (a NaN override masks that
 /// cell's foliar moisture). Fields that are not outputs (the input-only and
 /// internal fields of [`Field`]) may be requested too; the cell is then
-/// computed stage by stage ([`crate::state::CellState`]), which gives the same
+/// computed stage by stage ([`crate::cffbps::state::CellState`]), which gives the same
 /// outputs bit for bit. A field listed twice is returned once, at its first
 /// position. `non_modeled` chooses what a cell whose fuel is not modeled gives.
 ///
@@ -925,29 +959,17 @@ pub fn run_grid_fields(
     threads: usize,
     non_modeled: NonModeled,
 ) -> Result<GridFields, GridError> {
-    let (dj, dj_override_clipped) = input.validate()?;
-    let mut unique: Vec<Field> = Vec::with_capacity(fields.len());
-    for &f in fields {
-        if !unique.contains(&f) {
-            unique.push(f);
-        }
-    }
-    let n = input.fuel_type.len();
-    let mut out: Vec<Vec<f64>> = vec![vec![f64::NAN; n]; unique.len()];
-    let pass = Pass {
-        input,
-        dj,
-        staged: unique.iter().any(|f| !f.is_output()),
-        fields: unique,
+    let resolved = input.validate()?;
+    let mut corrections = Vec::new();
+    let checked =
+        super::input_range::checked_grid(input, &mut corrections).map_err(GridError::InputRange)?;
+    Ok(run_checked_fields(
+        &checked,
+        fields,
+        threads,
         non_modeled,
-    };
-    if !pass.fields.is_empty() {
-        fill_threaded(&pass, n, threads, &mut out);
-    }
-    Ok(GridFields {
-        fields: pass.fields.into_iter().zip(out).collect(),
-        dj_override_clipped,
-    })
+        resolved,
+    ))
 }
 
 /// [`run_grid`] with an explicit number of worker threads.
@@ -958,7 +980,7 @@ pub fn run_grid_fields(
 /// than 4,096 cells always run on the calling thread, because thread start-up
 /// costs more than it saves.
 ///
-/// Every cell is computed by the same [`crate::fbp::run`] into its own output
+/// Every cell is computed by the same [`crate::cffbps::fbp::run`] into its own output
 /// slot, so the result is identical for every `threads` value; threading only
 /// changes how long the call takes and how many cores it occupies. The library
 /// never starts threads unless asked: a caller that runs many grids at once

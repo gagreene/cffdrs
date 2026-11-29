@@ -1,6 +1,6 @@
 //! Crown fire determination: CSFI, RSO and CFB.
 
-use crate::fuel::FuelType;
+use super::fuel::FuelType;
 
 /// `calc_csfi`: critical surface fire intensity.
 pub(crate) fn calc_csfi(ft: FuelType, cbh: f64, fmc: f64) -> f64 {
@@ -68,8 +68,8 @@ pub(crate) fn final_cfb(ft: FuelType, hros: f64, growth_made_nan: bool, rso: f64
 
 #[cfg(test)]
 mod tests {
+    use super::super::fuel::FuelType;
     use super::*;
-    use crate::fuel::FuelType;
 
     // ---- final tests ----
     #[test]

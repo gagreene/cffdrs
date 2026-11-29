@@ -130,7 +130,7 @@ fn a_template_holds_the_python_initialize_values() {
 fn from_input_stores_the_normalised_inputs() {
     let mut input = FbpInput::new(6, 20_230_615);
     input.slope_pct = -3.0;
-    input.aspect_deg = -1.0;
+    input.aspect_deg = -2.0;
     input.ws = -2.0;
     input.wd = 90.0;
     input.long = -115.0;

@@ -6,14 +6,20 @@ only — no server, no CLI, no event handlers. Scalar and NumPy-array inputs sha
 one API; missing/NoData values propagate via masked arrays. `uv`-managed; published
 on PyPI as `cffdrs-fire` (a v* tag publishes through `release.yml`). Maturin builds one mixed
 Python/Rust `cp311-abi3` wheel; its version comes from `rust/crates/cffdrs-py/Cargo.toml`.
-Two interchangeable FBP backends exist (Python reference, Rust); every known
-difference between them is tracked in [BACKEND_DIFFERENCES.md](BACKEND_DIFFERENCES.md).
+FBP and FWI each have Python and Rust implementations. Known differences are
+tracked in [BACKEND_DIFFERENCES.md](BACKEND_DIFFERENCES.md).
 
 ## Architecture overview
 
-Two independent systems live side by side in one package:
+Two independent systems live side by side in one package. `cffdrs.set_backend()`
+sets their shared process-wide CPU engine. The default resolves on first use.
+Automatic selection uses Rust when both native backends are available and
+otherwise uses Python for both. An explicit Rust selection without both
+backends raises `ImportError` and preserves the previous selection.
 
-- **`cffdrs.cffbps`** (FBP) — an automatic interface: `auto.py` selects Rust when importable, otherwise Python.
+- **`cffdrs.cffbps`** (FBP) uses the package engine at first initialization.
+  An explicit per-instance backend overrides the package setting.
+  An initialized instance keeps its backend.
   `python/core.py` holds the `FBP` class; `common/` holds shared constants and
   input validation; `rust/core.py` wraps the owned native `FbpGrid`;
   `cupy/core.py` holds the experimental GPU backend.
@@ -22,13 +28,14 @@ Two independent systems live side by side in one package:
   math itself; equation submodules never call across files — all wiring between
   quantities (e.g. crown fraction burned feeding into fuel consumption) happens in
   the `FBP` class's hardcoded call order.
-- **`cffdrs.cffwis`** (FWI) — flat, independent module functions (no shared class).
-  Legacy/untyped style, predates the `cffbps` typing conventions. Not called by
-  `cffbps` internally — FBP takes FFMC/BUI as caller-supplied inputs.
-- **`cffdrs.diurnal_ffmc_lawson`** — a separate hourly-FFMC algorithm (table
-  interpolation from a daily 1200 FFMC), wrapped by `cffwis.diurnalFFMC_lawson()`.
-  Unrelated to `cffwis.hourlyFFMC()` (Van Wagner/Alexander recursive model) — two
-  independent hourly-FFMC methods coexist.
+- **`cffdrs.cffwis`** (FWI) exposes ten functions that use the package engine
+  for each call. The `python` and `rust` modules expose the same functions
+  through an explicit backend. Callers supply FFMC and BUI to FBP.
+- **`cffwis.diurnalFFMC_lawson()`** interpolates from the daily FFMC using the
+  selected backend. Its NumPy implementation uses the table module also
+  available as `cffdrs.diurnal_ffmc_lawson`. The Rust backend interpolates in
+  the native core. `cffwis.hourlyFFMC()` instead uses the Van Wagner and
+  Alexander recursive model.
 
 The codebase is a genuine two-tier system, not just old-vs-new file age:
 
@@ -36,7 +43,7 @@ The codebase is a genuine two-tier system, not just old-vs-new file age:
 |---|---|---|---|
 | Modern, strict-mypy-gated | `cffbps/python/equations/*`, `cffbps/common/constants.py`, `_typing.py` | Fully typed, `from __future__ import annotations`, reST docstrings | `TypeError`/`ValueError` only for structural problems; domain issues handled via masking/clipping/`np.errstate` |
 | Modern, typed but ungated | `cffbps/python/core.py`, `cffbps/common/inputs.py`, `cffbps/python/parallel.py` | Typed, excluded from strict mypy (dynamic dict access, masked-array narrowing fights numpy stubs) | Same masking-first philosophy as equations |
-| Legacy/untyped | `cffwis.py`, `diurnal_ffmc_lawson.py` | Bypasses `_typing.py` entirely | Manual `isinstance` checks repeated per parameter, per function |
+| FWI | `cffwis/_inputs.py`, `cffwis/python/`, `cffwis/rust/` | Scalar and masked-array input preparation | Shared validation for Python and Rust |
 
 ## Key files and responsibilities
 
@@ -57,16 +64,20 @@ The codebase is a genuine two-tier system, not just old-vs-new file age:
   the requested subset; branches once on scalar-vs-array mode to unwrap results.
 - `getSeasonGrassCuring(...)` — standalone lookup helper, not tied to an instance.
 
-### `cffbps/common/inputs.py` — validation/coercion
-Pure functions, no mutation of shared state. `check_array()` detects scalar-vs-array
-mode and validates all array inputs share one shape. `_coerce()` wraps a single
-value as a masked array (NaN → default for pc/pdf/gfl/gcf, NaN → masked for
-everything else — deliberate, golden-snapshot-locked behavior). `verify_inputs()` is
-the main entry, returns a `VerifiedInputs` NamedTuple whose field names match `FBP`
-attributes by contract.
+### `cffbps/common/inputs.py` — validation and coercion
+
+`prepare_inputs()` checks shape, resolves fuel masks, and validates ranges with
+`common/input_ranges.py` before applying computational conventions such as
+longitude magnitude. It retains pre-mask inputs so a fuel change can validate
+newly active cells. A NaN scalar preserves the existing defaults for
+`pc`, `pdf`, `gfl`, and `gcf`. The Python and Rust facades share the range policy,
+structured errors, and clip warnings. The Rust core also checks direct grid
+inputs and offers `cffbps::fbp::try_run` for checked scalar calls.
 
 ### `cffbps/python/parallel.py` — multiprocessing driver
-`fbpMultiprocessArray(...)`: estimates block size from available memory
+`fbpMultiprocessArray(...)` validates the full grid before launching workers.
+It reports errors and clipping using the original grid coordinates and counts.
+It then estimates block size from available memory
 (`psutil`) and processor count, splits array inputs into non-overlapping blocks,
 runs a fresh `FBP()` per block via `multiprocessing.Pool.starmap` (return-value
 based, no shared memory/queues), stitches block results back into full output
@@ -135,14 +146,15 @@ heading/backing CFB then uses the completed directional ROS for regime selection
 is recalculated from the adjusted ROS for final downstream outputs. Consequently, C6
 backing CFB uses real BROS rather than reusing head-derived SROS.
 
-### `cffwis.py` (~1150 lines) — FWI System
+### `cffwis/` — FWI System
 Flat functions: `dailyFFMC`, `hourlyFFMC`, `dailyDMC`, `dailyDC`, `dailyISI`,
 `dailyBUI`, `dailyFWI`, `dailyDSR`, `startupDC`, `diurnalFFMC_lawson`. Only FFMC has
 a distinct hourly variant — ISI/FWI reuse one equation for both cadences depending
-on which inputs the caller passes. No shared typed helpers between functions; each
-repeats its own `isinstance` checks and NaN-mask rebuilding.
+on which inputs the caller passes. `auto.py` forwards calls to the current package engine. Both backends use `_inputs.py` for input validation, month lookup and missing observations. The native adapter passes columns to `cffdrs._rust.cffwis` for one whole scalar or array request.
 
-### `diurnal_ffmc_lawson.py` — Lawson diurnal FFMC
+### `cffwis/python/diurnal_ffmc_lawson.py` — Lawson diurnal FFMC
+
+The historical `cffdrs.diurnal_ffmc_lawson` path aliases this module.
 Static RH-class lookup tables (`L`, `M`, `H`, `MAIN`, `RHCLASS`), sourced from
 Lawson, Armitage & Hoskins (1996), FRDA Report 245, vectorized over
 `numpy`/masked arrays. Main entry: `hourly_ffmc_lawson_vectorized(...)`.
@@ -205,20 +217,20 @@ importing from here, and `cffwis`/`diurnal_ffmc_lawson` bypass it entirely.
 A Cargo workspace beside `src/`, with no root `Cargo.toml` (always pass
 `--manifest-path rust/Cargo.toml`):
 
-- `crates/cffdrs-fire` (0.4.1, MSRV 1.78, no runtime dependencies): the module map is in
-  the crate docs (`src/lib.rs`): `fbp` (scalar `run()`), `field`/`stage`/`state` (76
-  fields, 23 stages, one cell), `grid` (per-cell or constant inputs, any requested
-  outputs, threads), `fbp_grid` (stages over whole grids with freeing) and one module
-  per equation family mirroring `python/equations/`.
-- `crates/cffdrs-py` (0.3.1): PyO3 bindings that build as `cffdrs._rust`
-  (`run_fbp_grid` and the `FbpGrid` class); the Python wrapper is `cffbps/rust/core.py`.
+- `crates/cffdrs-fire` (0.5.0, MSRV 1.78, no runtime dependencies) exposes
+  `cffbps` for FBP and `cffwis` for the ten scalar FWI functions.
+  The FBP module contains the scalar, grid, and staged grid APIs. Earlier
+  crate-root FBP module paths remain public re-exports.
+- `crates/cffdrs-py` (0.4.0) builds the `cffdrs._rust` extension. It exposes
+  `run_fbp_grid` and `FbpGrid` to `cffbps/rust/core.py` and a versioned FWI
+  namespace to `cffwis/rust/core.py`.
 
 ## Data flow
 
 ```mermaid
 flowchart TD
     Caller[Fuel, terrain, weather and requested outputs] --> Common[Shared input preparation]
-    Common --> Auto[auto.py: choose once at initialize]
+    Common --> Auto[FBP binds the selected engine at initialization]
     Auto --> Python[python/core.py: reference stages and masked arrays]
     Auto --> Rust[rust/core.py: copied inputs and export metadata]
     Rust --> Grid[cffdrs._rust.FbpGrid: owned native arrays]
@@ -227,7 +239,7 @@ flowchart TD
     Python --> Output[Ordered list of scalars or plain arrays]
     Staged --> Output
     Fused --> Output
-    FWI[cffwis: independent FWI calculations] -->|FFMC and BUI supplied by caller| Caller
+    FWI[FWI uses the selected engine for each call] -->|FFMC and BUI supplied by caller| Caller
 ```
 
 The pure crate exposes `Field`, `Stage`, `CellState`, `GridInput` and `FbpGrid`.
@@ -287,7 +299,7 @@ The fixed per-fuel tables are read in addition to the listed per-cell inputs.
 | `calcSF` | slope | sf |
 | `calcISZ` | ffmc | m, fF, isz |
 | `calcFMC` | lat, long, elevation, d0_override, dj_override, fmc_override | latn, d0, dj, nd, fmc, fme |
-| `calcISI_RSI_BE` | fuel_type, gcf, isz, sf, pc, pdf, bui, fF, wd, aspect, ws | a, b, c, q, bui0, be_max, rsz, rsf, isf, rsi, brsi, be, wse1, wse2, wse, wsx, wsy, wsv, raz, fW, bfw, isi, bisi |
+| `calcISI_RSI_BE` | fuel_type, gcf, isz, sf, slope, pc, pdf, bui, fF, wd, aspect, ws | a, b, c, q, bui0, be_max, rsz, rsf, isf, rsi, brsi, be, wse1, wse2, wse, wsx, wsy, wsv, raz, fW, bfw, isi, bisi |
 | `calcROS` | rsi, brsi, be, bui, sros, fuel_type | hros, bros, sros, hros_growth_nan |
 | `calcSFC` | fuel_type, ffmc, bui, pc, gfl | ffc, wfc, sfc |
 | `getCBH_CFL` | fuel_type, cbh, cfl | cbh, cfl |
@@ -306,6 +318,9 @@ The fixed per-fuel tables are read in addition to the listed per-cell inputs.
 | `calcTFC` | hros, ffc, wfc, sfc, cfc | ffc, wfc, sfc, cfc, tfc |
 | `calcHFI` | hros, tfc | hfi |
 | `calcFireIntensityClass` | hfi | fi_class |
+
+With valid modeled inputs at zero slope, `isf` equals `isz`, `wse` is exactly
+zero, and `wsv` equals the input wind speed. Aspect may be missing on flat ground.
 
 
 ## Python reference assumptions and gotchas
@@ -522,9 +537,9 @@ These old paths are historical migration references, not current imports:
 | `cffdrs.cffbps.cupy_backend` | `cffdrs.cffbps.cupy` |
 | Rust package `cffdrs-core`, module `cffdrs_core` | package `cffdrs-fire`, module `cffdrs_fire` |
 
-There are no deep-import compatibility shims. The root FBP import now selects the
-backend once at initialization; explicit Python/Rust imports remain available.
-The distribution version is 0.3.1 (`cffdrs-py`); the core API version is 0.4.1. The pure Rust crate is named
+The former Python FBP paths in this table were removed in 0.2.0.
+The Python distribution `cffdrs-fire` is version 0.4.0, supplied by the `cffdrs-py` binding crate.
+The core API version is 0.5.0. The pure Rust crate is named
 `cffdrs-fire`, like the PyPI distribution (which is built from the `cffdrs-py` binding crate). Version 0.4.0 of the
 crate and 0.3.0 of the distribution are the breaking rename: the crate was `cffbps-rust` in the 0.2.0 release (and
 `cffdrs-core` before), it was first published to crates.io as 0.4.1 (`cargo add cffdrs-fire`), and the Python import and API are unchanged.
@@ -532,11 +547,16 @@ crate and 0.3.0 of the distribution are the breaking rename: the crate was `cffb
 per-cell d0/dj/fmc overrides. Its fuel field remains a code slice. Consumers of the
 old scalar/slice struct shape must adapt; `run_grid_fields` can select arbitrary fields.
 
-Rust does not implement per-instance table calibration, Python result attribute
-reads, canopy lookup override arguments, block processing or Python multiprocessing.
-Choose `backend='python'` for those operations. The automatic wrapper rejects
-unsupported operations without switching or replaying. Calibration table access
-before initialization pins Python. Canopy injection on Rust uses setters after
+Choose `backend='python'` on the FBP instance for table calibration, Python
+result attributes, canopy lookup overrides, or block processing. The automatic
+wrapper rejects unsupported operations without switching or replaying.
+For Python multiprocessing, import `fbpMultiprocessArray` from
+`cffdrs.cffbps.python` or select `cffdrs.set_backend('python')`. With the
+implicit package default, the public helper continues to use Python workers.
+Calibration table access
+before initialization pins Python under the implicit package default. With a package
+default explicitly set to Rust (including explicit auto resolving to Rust), the
+calibrated instance requires `initialize(..., backend='python')`. Canopy injection on Rust uses setters after
 its lookup stage; result reads use `getParams`.
 
 ### Upgrading PyroCell
@@ -569,8 +589,8 @@ golden rows (C-6, wind speed 20, wind direction 135 and 270) when it adopts this
 
 ## Versions, delivery and branch routing
 
-Maturin reads distribution 0.3.1 from `rust/crates/cffdrs-py/Cargo.toml`; the
-independent Rust core is 0.4.1. Release tag validation continues to read the
+Maturin reads distribution 0.4.0 from `rust/crates/cffdrs-py/Cargo.toml`; the
+independent Rust core is 0.5.0. Release tag validation continues to read the
 binding version. A manual `release.yml` run publishes to TestPyPI and a `v*` tag publishes to
 PyPI, both through Trusted Publishing. CI runs the Rust checks (`fmt`, `clippy`, docs, `cargo test -p cffdrs-fire`,
 MSRV) and the Python job (pytest, which covers both CPU backends, ruff, mypy and the function-order check); nothing
@@ -580,11 +600,11 @@ A prebuilt wheel avoids Rust compiler installation for Python consumers. Source
 builds require Rust 1.78 or newer (the MSRV, enforced in CI) and platform build tools.
 The ABI3 wheel tag is cp311-abi3 (PyO3 0.27); supported Python is 3.11-3.14
 (`requires-python >= 3.11`), CI runs the suite on 3.12 and the release workflow
-smoke-tests wheels on 3.11-3.14 for Linux x86-64 and aarch64/ARM64, macOS x86-64 and arm64, and Windows
-x86-64. Future CPython ABI compatibility
+smoke-tests x86-64 and ARM64 wheels on Linux, macOS, and Windows on Python
+3.11–3.14. Future CPython ABI compatibility
 is not certification of future NumPy/SciPy dependencies. Free-threaded builds
 are unsupported.
 
-Releases follow `docs/CONTRIBUTION_PROCEDURES.md`: major and minor versions are merged into `pre_release`
-(this work was PR #14) and the owner reviews `pre_release` into `master`; patches go to `master`. Commits,
+Releases follow `docs/CONTRIBUTION_PROCEDURES.md`: all version changes (major, minor, and patch) start from
+and target `pre_release`; the owner reviews the release promotion from `pre_release` into `master`. Commits,
 pushes, tags and publication still require separate authorization.

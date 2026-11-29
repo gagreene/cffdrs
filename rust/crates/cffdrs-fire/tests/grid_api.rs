@@ -269,7 +269,7 @@ fn same(a: f64, b: f64) -> bool {
 fn a_constant_never_mismatches() {
     for (name, set) in PER_CELL_INPUTS {
         let mut inp = input();
-        set(&mut inp, PerCell::Const(100.0));
+        set(&mut inp, PerCell::Const(50.0));
         assert!(run_grid(&inp).is_ok(), "{name}");
     }
 }

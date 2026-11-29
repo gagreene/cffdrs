@@ -2,12 +2,12 @@
 //! each one reads and writes.
 //!
 //! [`Stage::ALL`] is the canonical order (the `runFBP` order); running every
-//! stage in that order on a [`CellState`](crate::state::CellState) is
-//! [`fbp::run`](crate::fbp::run). [`Stage::reads`] and [`Stage::writes`] are the
+//! stage in that order on a [`CellState`](crate::cffbps::state::CellState) is
+//! [`fbp::run`](crate::cffbps::fbp::run). [`Stage::reads`] and [`Stage::writes`] are the
 //! data dependencies: a stage depends on no field outside `reads()` and changes
 //! no field outside `writes()` (the stage-state tests check both).
 
-use crate::field::Field;
+use super::field::Field;
 
 /// One step of the FBP pipeline, named after the Python `FBP` method it
 /// mirrors ([`Stage::name`]).
@@ -149,7 +149,7 @@ impl Stage {
         use Field as F;
         match self {
             Stage::InvertWindAspect => &[F::WdIn, F::AspectIn],
-            Stage::CalcSf => &[F::Slope],
+            Stage::CalcSf => &[F::Slope, F::AspectIn],
             Stage::CalcIsz => &[F::Ffmc],
             Stage::CalcFmc => &[
                 F::Lat,
@@ -164,6 +164,8 @@ impl Stage {
                 F::Gcf,
                 F::Isz,
                 F::Sf,
+                F::Slope,
+                F::AspectIn,
                 F::Pc,
                 F::Pdf,
                 F::Bui,
@@ -279,7 +281,7 @@ mod tests {
             &["wd_in", "aspect_in"],
             &["wd", "aspect"],
         ),
-        ("calcSF", &["slope"], &["sf"]),
+        ("calcSF", &["slope", "aspect_in"], &["sf"]),
         ("calcISZ", &["ffmc"], &["m", "fF", "isz"]),
         (
             "calcFMC",
@@ -300,6 +302,8 @@ mod tests {
                 "gcf",
                 "isz",
                 "sf",
+                "slope",
+                "aspect_in",
                 "pc",
                 "pdf",
                 "bui",

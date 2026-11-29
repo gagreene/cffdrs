@@ -71,17 +71,19 @@ jobs:
         # macos-15-intel builds the x86_64 wheel (macos-13 was retired in Dec 2025);
         # macos-latest builds the arm64 wheel. ubuntu-24.04-arm builds Linux
         # aarch64 natively using the manylinux 2_17 container.
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          architecture: ${{ matrix.os == 'windows-11-arm' && 'arm64' || '' }}
       - name: Build native wheel
         uses: PyO3/maturin-action@v1
         with:
           command: build
+          target: ${{ matrix.os == 'windows-11-arm' && 'aarch64-pc-windows-msvc' || '' }}
           args: >-
             --release --locked --compatibility pypi --out dist
             --interpreter ${{ runner.os == 'Linux' && 'python3.11' || 'python' }}
@@ -91,6 +93,7 @@ jobs:
         with:
           name: distributions-${{ matrix.os }}
           path: dist/*
+          if-no-files-found: error
 
   # Install each built wheel into a clean virtual environment outside the
   # checkout and exercise it, so a wheel that builds but cannot import or run
@@ -100,34 +103,46 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: tools/smoke_test_wheel.py
+          sparse-checkout: |
+            tools/smoke_test_wheel.py
+            rust/crates/cffdrs-fire/Cargo.toml
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.os == 'windows-11-arm' && 'arm64' || '' }}
       - uses: actions/download-artifact@v4
         with:
           name: distributions-${{ matrix.os }}
           path: ${{ runner.temp }}/dist
       - name: Install the wheel into a clean virtual environment
         shell: bash
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.os == 'windows-11-arm' && 'win_arm64' || '' }}
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           if [ "$RUNNER_OS" = "Windows" ]; then PY="$RUNNER_TEMP/venv/Scripts/python.exe"; else PY="$RUNNER_TEMP/venv/bin/python"; fi
-          "$PY" -m pip install "$RUNNER_TEMP"/dist/*.whl
+          pip_args=()
+          if [ -n "$EXPECTED_PLATFORM" ]; then pip_args+=(--only-binary=:all:); fi
+          "$PY" -m pip install "${pip_args[@]}" "$RUNNER_TEMP"/dist/*.whl
           echo "VENV_PY=$PY" >> "$GITHUB_ENV"
       - name: Smoke-test the installed wheel
         shell: bash
         working-directory: ${{ runner.temp }}
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.os == 'windows-11-arm' && 'win_arm64' || '' }}
         run: |
           cp "$GITHUB_WORKSPACE/tools/smoke_test_wheel.py" .
-          "$VENV_PY" -I smoke_test_wheel.py
+          smoke_args=()
+          if [ -n "$EXPECTED_PLATFORM" ]; then smoke_args+=(--expected-platform "$EXPECTED_PLATFORM"); fi
+          "$VENV_PY" -I smoke_test_wheel.py --wheel "$RUNNER_TEMP"/dist/*.whl \
+            --core-manifest "$GITHUB_WORKSPACE/rust/crates/cffdrs-fire/Cargo.toml" "${smoke_args[@]}"
 
   check-distributions:
     needs: [build-sdist, build-wheels, test-wheels]

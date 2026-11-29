@@ -31,8 +31,8 @@ FMC_OUTPUTS = ['latn', 'd0', 'dj', 'nd', 'fmc', 'fme']
 OVERRIDE_ROUTES = ['initialize', 'argument', 'setParams', 'attribute', 'set_override']
 
 # ── updated inputs are normalised exactly like initialised ones (D16f) ────────
-NORMALISED_CASES = [('slope', -10), ('aspect', -5), ('ws', -1), ('ffmc', -1), ('bui', -1),
-                    ('pc', -1), ('pdf', -1), ('gfl', -1), ('gcf', 0)]
+NORMALISED_CASES = [('slope', -1e-7), ('aspect', -1e-6), ('ws', 0), ('ffmc', 0), ('bui', 0),
+                    ('pc', 0), ('pdf', 0), ('gfl', 0), ('gcf', 0)]
 
 # ── no fuel is consumed when the fire does not spread ─────────────────────────
 CONSUMPTION = ['ffc', 'wfc', 'sfc', 'cfc', 'tfc']
@@ -1129,7 +1129,7 @@ def test_updated_inputs_are_normalised_like_initialised_ones(name, value, route)
 
 @pytest.mark.parametrize('route', ['setParams', 'attribute'])
 def test_updated_array_inputs_keep_masks_and_normalise(route):
-    new = np.array([[-10., np.nan, 5.]])
+    new = np.array([[-1e-7, np.nan, 5.]])
     fbp = _model(fuel_type=np.array([[2, 2, 2]]), slope=np.array([[1., 2., 3.]]))
     if route == 'setParams':
         fbp.setParams({'slope': new})

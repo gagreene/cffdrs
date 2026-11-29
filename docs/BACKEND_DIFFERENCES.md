@@ -1,13 +1,23 @@
 # Known differences between the Python and Rust backends
 
-The Python backend (`cffdrs.cffbps.python`) is the reference. The Rust backend
-(`cffdrs.cffbps.rust`, and `cffdrs.cffbps.FBP` when the extension is installed) must
-agree with it, except where this register says otherwise. This file is the single list
-of known differences, so effort to close or accept them can be planned in one place.
+The Python backend (`cffdrs.cffbps.python`) is the reference for FBP. This
+register lists known differences for the explicit Rust backend and for
+`cffdrs.cffbps.FBP` instances initialized with Rust. The shared automatic
+package engine requires both native FBP and FWI. An explicit FBP instance
+override can use the native FBP bindings independently.
 `docs/CODEBASE.md` ("Outputs and intentional differences") describes the output
 contract in prose; this register tracks each difference individually.
 
-## How differences are found
+## Fire Weather Index
+
+The ten FWI operations use `cffdrs.cffwis.python` as their reference. The native
+engine accepts ordinary numeric scalars, NumPy arrays and masked arrays. Custom
+ndarray arithmetic, unsupported numeric dtypes, and user-modified Lawson tables
+require the Python engine.
+Select it with `cffdrs.set_backend('python')` or import `cffdrs.cffwis.python`
+directly. A native call encountering one of these customizations raises an error.
+
+## How FBP differences are found
 
 `tools/compare_backends.py` runs both backends on the same scenarios and tabulates,
 per output name, every difference of **value** (rtol 1e-9, NaN equal to NaN), **type**
@@ -47,8 +57,8 @@ plan to change), **open** (should be revisited), **fixed** (kept for history).
 |---|---|---|---|---|
 | BD-04 | Numerical agreement | Reference | rtol 1e-9 for floats, exact for integers; not bit identical (operation order) | intentional |
 | BD-05 | 0-d inputs | Some outputs are `memoryview` objects | 0-d inputs treated as scalars | intentional (D12c) |
-| BD-06 | Python-only operations | `rosParams`, `open_fuel_types`, `non_crowning_fuels`, `fbpCBH_CFL_HT_LUT`, `block=`, `fbpMultiprocessArray`, `getCBH_CFL(ftype, cbh, cfl)` overrides, reading computed attributes such as `fbp.hros` | Not supported: raise with a message naming `backend='python'` (or `getParams([...])`); `AutoFBP` fixes the backend once at `initialize` | intentional (D7, D8) |
-| BD-07 | In-place edits of arrays passed to `initialize` | Seen by the next calculation (references are held; the FMC cache is keyed on content) | Not seen: Rust owns copies; use `setParams`, assignment, `set_override` | intentional (D16e) |
+| BD-06 | Python-only operations | `rosParams`, `open_fuel_types`, `non_crowning_fuels`, `fbpCBH_CFL_HT_LUT`, `block=`, `fbpMultiprocessArray`, `getCBH_CFL(ftype, cbh, cfl)` overrides, reading computed attributes such as `fbp.hros` | Use `backend='python'` for instance methods or `getParams([...])` to read computed Rust results. For Python workers, use `cffdrs.cffbps.python.fbpMultiprocessArray` or select Python for the package. The public multiprocessing helper keeps using Python workers under the implicit default. | intentional (D7, D8) |
+| BD-07 | In-place edits to inputs | Python reads edits made through retained NumPy references, including latitude. The FMC cache is keyed on content. NumPy slice writes bypass range validation. | Rust copies inputs. Pass edited data through the named input routes. | intentional (D16e) |
 | BD-08 | A `calcX` step after `runFBP()` | Allowed (everything is stored) | `RuntimeError`: call `reset()` first (unrequested intermediates were not stored) | intentional (D16a) |
 | BD-09 | Freed fields | Never freed | Reading a field outside `out_request` after a run, or after its last planned reader, raises `ValueError` naming the field | intentional (D5) |
 | BD-10 | Scalar fuel with grid inputs | Coefficient indexing defect in the reference for this mix | Parity tests broadcast the fuel explicitly | open: a reference defect, not a Rust one |
@@ -56,7 +66,11 @@ plan to change), **open** (should be revisited), **fixed** (kept for history).
 | BD-12 | Threads | Argument ignored | `threads=1` default, 0 = all cores, results independent of the count | intentional (D6) |
 | BD-13 | Direct crate API | n/a | `run_grid` and `BehaviourGrids` give all-NaN for non-modeled cells; `PythonCompat` (used by the Python package) reproduces Python | intentional |
 | BD-14 | CuPy backend | Experimental, not audited for the NaN leak, not covered by the Rust comparison | n/a | open |
-| BD-15 | Last-digit differences on Linux x86-64 (at most 1 ULP in `latn`, `rsi`, `wse`, `wse1`, `wsx`, `hros`, `hfi`): the Python backend calls `np.exp` and `np.power`, and on a CPU with AVX-512 NumPy dispatches them (`X86_V4`) to vectorised versions that differ by 1 ULP from the glibc `exp` / `pow` that Rust calls (measured on the real operands: `exp` differs on 0.35% and `power` on 18% of the evaluations, `log` never; Rust equals glibc on every one; with `X86_V4` disabled NumPy equals glibc too). The same captured inputs give bit-identical Python and Rust results on Windows and with `NPY_DISABLE_CPU_FEATURES=X86_V4` set before Python starts (all 324 comparisons). Consequences: a strict `rtol 1e-9, atol 0` comparison fails around zero, e.g. the PYroCell Linux flat cell (`wse1` Python `+4.4e-15`, Rust `-2.2e-15`, `hros`/`hfi` identical), because the relative error of a value near zero is not small; a spread simulation amplifies the difference (PYroCell synthetic zero-D2 case: `travel_times` up to 3e-8 min, `ros` up to 4e-12 on Linux, exact with `X86_V4` disabled). Compare with an absolute tolerance (the parity tests use `atol=1e-12`); for bit-exact parity on Linux set `NPY_DISABLE_CPU_FEATURES=X86_V4` before starting Python. Rust is not wrong (it matches glibc) and nothing was changed | `tests/cffbps/test_rust_backend.py::equal`; PYroCell Linux validation of 23 October 2026 and its SIMD control (not reproduced here, Windows) |
+| BD-15 | Last-digit differences on Linux x86-64 (at most 1 ULP in `latn`, `rsi`, `wse`, `wse1`, `wsx`, `hros`, `hfi`): the Python backend calls `np.exp` and `np.power`, and on a CPU with AVX-512 NumPy dispatches them (`X86_V4`) to vectorised versions that differ by 1 ULP from the glibc `exp` / `pow` that Rust calls (measured on the real operands: `exp` differs on 0.35% and `power` on 18% of the evaluations, `log` never; Rust equals glibc on every one; with `X86_V4` disabled NumPy equals glibc too). The same captured inputs give bit-identical Python and Rust results on Windows and with `NPY_DISABLE_CPU_FEATURES=X86_V4` set before Python starts (all 324 comparisons). Consequences: a strict `rtol 1e-9, atol 0` comparison fails around zero because the relative error of a value near zero is not small. The PYroCell Linux flat-cell example (`wse1` Python `+4.4e-15`, Rust `-2.2e-15`) predates issue #31. Both backends now return exact zero for flat-cell `wse1` and `wse`. A spread simulation can amplify the remaining differences (PYroCell synthetic zero-D2 case: `travel_times` up to 3e-8 min, `ros` up to 4e-12 on Linux, exact with `X86_V4` disabled). Compare with an absolute tolerance (the parity tests use `atol=1e-12`); for bit-exact parity on Linux set `NPY_DISABLE_CPU_FEATURES=X86_V4` before starting Python. Rust is not wrong (it matches glibc) and nothing was changed | `tests/cffbps/test_rust_backend.py::equal`; PYroCell Linux validation of 23 October 2026 and its SIMD control (not reproduced here, Windows) |
+
+Range validation runs during `initialize`, full-field assignment, `setParams`, and geography
+updates through `calcFMC(lat=..., long=...)`. The Rust facade also checks `set` and `set_fuel`.
+To validate an edited array, assign the whole field again, for example `model.ws = edited_ws`.
 
 ### Fixed during this work
 

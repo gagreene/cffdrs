@@ -2,7 +2,9 @@
 //! lives in cffdrs-fire; the cffdrs Python package remains the reference
 //! implementation and the spec.
 
+mod cffwis;
 mod fbp_grid;
+mod range_error;
 use cffdrs_fire::grid::{run_grid_with_threads, GridInput, PerCell};
 use numpy::{PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
@@ -16,12 +18,12 @@ const PCT_DEAD_FIR_DEFAULT: f64 = 35.0;
 const GRASS_FUEL_LOAD_DEFAULT: f64 = 0.35;
 
 /// The compiled backend exposed as `cffdrs._rust` by the mixed Python/Rust wheel.
-#[pymodule]
-fn _rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pymodule(name = "_rust")]
+fn initialize_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__core_version__", cffdrs_fire::VERSION)?;
     m.add_function(wrap_pyfunction!(run_fbp_grid, m)?)?;
     m.add_class::<fbp_grid::FbpGrid>()?;
-    Ok(())
+    cffwis::register(m)
 }
 
 /// Copy a 2-D array into an owned `Vec` in logical row-major order, whatever
@@ -165,7 +167,7 @@ fn run_fbp_grid<'py>(
     };
     let grids = py
         .detach(|| run_grid_with_threads(&input, threads))
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(|e| range_error::grid_error(py, &e, &[nrows, ncols]))?;
 
     let out = PyDict::new(py);
     for (name, v) in [

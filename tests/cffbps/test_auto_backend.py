@@ -144,6 +144,10 @@ def test_wotton_all_54_outputs_choose_rust():
 
 
 def test_missing_extension_falls_back_silently(monkeypatch):
+    # Simulate a fresh process before the package first resolves its CPU engine.
+    from cffdrs import _backend
+
+    monkeypatch.setattr(_backend, '_engine', None)
     monkeypatch.setitem(sys.modules, 'cffdrs._rust', None)
     with warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter('always')
@@ -217,8 +221,8 @@ def test_pyrocell_injections(backend, percentile, growth):
             np.testing.assert_allclose(actual, expected, rtol=1e-9, atol=1e-12, equal_nan=True, err_msg=name)
 
 
-@pytest.mark.parametrize('name,value', [('slope', -10), ('aspect', -1), ('ws', -5), ('ffmc', -5),
-                                      ('bui', -1), ('pc', -1), ('pdf', -1), ('gfl', -1), ('gcf', 0),
+@pytest.mark.parametrize('name,value', [('slope', -1e-7), ('aspect', 15), ('ws', 0), ('ffmc', 0),
+                                      ('bui', 0), ('pc', 0), ('pdf', 0), ('gfl', 0), ('gcf', 0),
                                       ('lat', 55), ('long', -100), ('elevation', 100), ('wd', 30),
                                       ('wx_date', 20240615), ('percentile_growth', 90), ('fuel_type', 6)])
 @pytest.mark.parametrize('route', ['setParams', 'attribute', 'set'])

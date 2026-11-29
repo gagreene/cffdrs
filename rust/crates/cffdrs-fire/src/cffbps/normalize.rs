@@ -1,7 +1,7 @@
 //! Input normalization — `inputs._verify_inputs` plus `invert_wind_aspect`.
 
-use crate::fbp::FbpInput;
-use crate::field::Field;
+use super::fbp::FbpInput;
+use super::field::Field;
 
 /// The clamped / defaulted scalar inputs the rest of the chain reads.
 #[derive(Clone, Copy)]
@@ -18,9 +18,19 @@ pub(crate) struct Normalized {
     pub gcf: f64,
 }
 
+/// A flat aspect removes grade, while a missing slope stays missing.
+pub(crate) fn effective_slope(slope: f64, aspect: f64) -> f64 {
+    if aspect == -1.0 && !slope.is_nan() {
+        0.0
+    } else {
+        slope
+    }
+}
+
 /// `invert_wind_aspect`: flip wind direction and aspect by 180 degrees.
 pub(crate) fn invert_wind_aspect(wd: f64, aspect: f64) -> (f64, f64) {
     let wd = if wd > 180.0 { wd - 180.0 } else { wd + 180.0 };
+    let aspect = if aspect == -1.0 { 0.0 } else { aspect };
     let aspect = if aspect > 180.0 {
         aspect - 180.0
     } else {
@@ -38,7 +48,7 @@ pub(crate) fn normalize(input: &FbpInput) -> Normalized {
     let clamp0 = |x: f64| if x < 0.0 { 0.0 } else { x };
     let slope = clamp0(input.slope_pct);
     let mut aspect = input.aspect_deg;
-    if aspect < 0.0 {
+    if aspect < 0.0 && aspect != -1.0 {
         aspect = 270.0; // negative aspect treated as flat terrain
     }
     let ws = clamp0(input.ws);
@@ -87,7 +97,7 @@ pub(crate) fn normalize_input(field: Field, value: f64) -> f64 {
         | Field::Pdf
         | Field::Gfl => clamp0(value),
         Field::AspectIn | Field::Aspect => {
-            if value < 0.0 {
+            if value < 0.0 && value != -1.0 {
                 270.0
             } else {
                 value
@@ -107,9 +117,9 @@ pub(crate) fn normalize_input(field: Field, value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fbp::FbpInput;
+    use super::super::field::Field;
     use super::{invert_wind_aspect, normalize, normalize_input};
-    use crate::fbp::FbpInput;
-    use crate::field::Field;
 
     // ---- invert tests ----
     #[test]
