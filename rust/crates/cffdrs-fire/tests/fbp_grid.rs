@@ -984,6 +984,24 @@ fn input_range_endpoints_and_adjacent_values() {
 }
 
 #[test]
+fn input_range_first_active_fuel_validates_hidden_inputs() {
+    let d = data(1, &[0]);
+    let input = GridInput {
+        ws: (-9999.0).into(),
+        ..d.input(50.0)
+    };
+    let mut grid = FbpGrid::new(&input, &[]).unwrap();
+    let Err(GridError::InputRange(error)) = grid.set_fuel(&[2]) else {
+        panic!("activating the first fuel must validate retained wind")
+    };
+    assert_eq!((error.input_name, error.count), ("ws", 1));
+    assert_eq!(grid.get(Field::FuelType).unwrap(), [0.0]);
+    grid.set_const(Field::Ws, -1e-6).unwrap();
+    grid.set_fuel(&[2]).unwrap();
+    assert_eq!(grid.get(Field::Ws).unwrap(), [0.0]);
+}
+
+#[test]
 fn input_range_flat_angle_requires_exact_flag() {
     let mut grid = data(3, &[2]).grid(50.0, &[Field::Aspect, Field::Sf]);
     grid.set_const(Field::Slope, 14.0).unwrap();

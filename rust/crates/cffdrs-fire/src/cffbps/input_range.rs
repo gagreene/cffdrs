@@ -201,3 +201,18 @@ pub(crate) fn rule(field: Field) -> Option<Rule> {
     };
     Some(spec)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{check, Field, PerCell};
+
+    // ---- input range tests ----
+
+    #[test]
+    fn valid_slice_needs_no_owned_correction() {
+        let values = [-0.0, f64::NAN, 12.0, -9999.0];
+        let fuel = [19, 20, 2, 0];
+        let correction = check(Field::Ws, PerCell::Cells(&values), &fuel).unwrap();
+        assert!(correction.is_none());
+    }
+}
