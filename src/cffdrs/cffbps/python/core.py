@@ -87,7 +87,7 @@ class FBP:
         # The inputs as given (before the fuel mask); the model uses them with the fuel mask applied
         self._raw = {}
         self._wheat_cells = None
-        self._wheat_warned = False
+        self._wheat_warned = set()
         self.fuel_type = None
 
         # Explicit d0/dj overrides, their computed results and the foliar moisture result cache
@@ -383,7 +383,20 @@ class FBP:
             self._fmc_supplied, self._fmc_res = supplied, None
             self._derive_fme_from_the_override()
 
-    def _update_inputs(self, updates, overrides=None):
+    def _sync_wheat_grass(self, names):
+        if not names:
+            return
+        if self._wheat_cells is None:
+            for name in names:
+                setattr(self, '_' + name, inputs.normalize_model_input(name, self._raw[name]))
+            return
+        load, curing, _ = inputs.wheat_load_curing(self.fuel_type, self._raw, self.ref_array.shape)
+        for name, values in (('gfl', load), ('gcf', curing)):
+            if name in names:
+                legacy = inputs.normalize_model_input(name, self._raw[name])
+                setattr(self, '_' + name, mask.where(self._wheat_cells, values, legacy))
+
+    def _update_inputs(self, updates, overrides=None, *, head_injection=None):
         """Preflight inputs and overrides together, then return the supplied overrides for their setters."""
         overrides = {} if overrides is None else overrides
         shape = self.ref_array.shape if self.return_array else ()
@@ -395,6 +408,10 @@ class FBP:
         inputs.warn_input_range_clips(prepared.range_clips)
         next_fuel = self.fuel_type if prepared.fuel is None else prepared.fuel[0]
         next_raw = self._raw | prepared.raw
+        had_wheat = self._wheat_cells is not None
+        has_wheat = had_wheat if prepared.fuel is None else inputs.wheat_selection(next_fuel).any()
+        if has_wheat and head_injection is not None:
+            np.broadcast_to(head_injection, self.ref_array.shape)
         inputs.warn_wheat_inputs(next_fuel, next_raw, self.ref_array.shape)
         if prepared.fuel is not None:
             fuel, self.ftypes = prepared.fuel
@@ -402,21 +419,38 @@ class FBP:
             cells = inputs.wheat_selection(fuel)
             self._wheat_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
         self._raw.update(prepared.raw)
-        self._wheat_warned = True
+        self._wheat_warned = set(inputs.WHEAT_CHECKS)
         for name, value in prepared.values.items():
+            if (had_wheat or has_wheat) and name in ('gfl', 'gcf'):
+                continue
             if name in ('wd', 'aspect'):
                 setattr(self, '_' + name + '_in', value)
                 self._wd_inv = self._aspect_inv = None
             else:
                 setattr(self, '_' + name, value)
+        if had_wheat or has_wheat:
+            names = {'gfl', 'gcf'}
+            self._sync_wheat_grass(names if prepared.fuel is not None else names & updates.keys())
         for name, (raw, supplied) in prepared_overrides.items():
             if name not in overrides:
                 self._set_prepared_override(name, raw, supplied)
         return prepared_overrides
 
+    def _warn_wheat_stage(self, name):
+        if self._wheat_cells is None:
+            return
+        checks = inputs.WHEAT_STAGE_CHECKS[name]
+        if 'moisture' in checks:
+            inputs.validate_wheat_context(self.fuel_type, self._raw, self.ref_array.shape)
+        pending = checks - self._wheat_warned
+        if pending:
+            inputs.warn_wheat_inputs(self.fuel_type, self._raw, self.ref_array.shape,
+                                     pending, grass=(self.gfl, self.gcf))
+            self._wheat_warned.update(pending)
+
     def _wheat_load_curing(self):
         return inputs.wheat_load_curing(
-            self.fuel_type, self._raw | {'gfl': self.gfl, 'gcf': self.gcf}, self.ref_array.shape)
+            self.fuel_type, self._raw, self.ref_array.shape, grass=(self.gfl, self.gcf))
 
     def _wheat_moisture(self):
         return wheat.resolve_moisture(self.temp, self.rh, self.cheney_mf_override)
@@ -582,6 +616,7 @@ class FBP:
 
         :returns: None
         """
+        self._warn_wheat_stage('calcHFI')
         self.hfi = behavior_eq.calc_hfi(hros=self.hros, tfc=self.tfc)
         if self._wheat_cells is not None:
             intensity = self.hros * self.tfc * wheat.heat_yield(self._wheat_moisture()) / 60.
@@ -596,6 +631,7 @@ class FBP:
 
         :return: None
         """
+        self._warn_wheat_stage('calcISI_RSI_BE')
         result = sw_eq.calc_isi_rsi_be(
             fuel_type=self.fuel_type, ros_params=self.rosParams, gcf=self.gcf,
             isz=self.isz, sf=self.sf, pc=self.pc, pdf=self.pdf, bui=self.bui,
@@ -606,9 +642,6 @@ class FBP:
         for key, value in result._asdict().items():
             setattr(self, key, value)
         if self._wheat_cells is not None:
-            if not self._wheat_warned:
-                inputs.warn_wheat_inputs(self.fuel_type, self._raw, self.ref_array.shape)
-                self._wheat_warned = True
             _, curing, _ = self._wheat_load_curing()
             cells = self._wheat_cells
             shape = cells.shape
@@ -661,6 +694,7 @@ class FBP:
 
         :return: None
         """
+        self._warn_wheat_stage('calcROS')
         self.hros, self.bros, self.sros = ros_eq.calc_ros(
             rsi=self.rsi, brsi=self.brsi, be=self.be,
             fuel_type=self.fuel_type, bui=self.bui, sros=self.sros,
@@ -723,6 +757,7 @@ class FBP:
         and total surface fuel consumption (SFC) for all fuel types.
         :return: None
         """
+        self._warn_wheat_stage('calcSFC')
         self.ffc, self.wfc, self.sfc = consumption_eq.calc_sfc(
             fuel_type=self.fuel_type, ffmc=self.ffmc, bui=self.bui,
             pc=self.pc, gfl=self.gfl, ref_array=self.ref_array,
@@ -742,6 +777,7 @@ class FBP:
 
         :return: None
         """
+        self._warn_wheat_stage('calcTFC')
         self.ffc, self.wfc, self.sfc, self.cfc = consumption_eq.zero_without_spread(
             hros=self.hros, values=(self.ffc, self.wfc, self.sfc, self.cfc))
         if self._wheat_cells is not None:
@@ -1116,7 +1152,9 @@ class FBP:
             setattr(self, '_' + name, self._raw[name])
         cells = inputs.wheat_selection(self.fuel_type)
         self._wheat_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
-        self._wheat_warned = False
+        if self._wheat_cells is not None:
+            self._sync_wheat_grass({'gfl', 'gcf'})
+        self._wheat_warned = set()
         self._wd_inv = self._aspect_inv = None
         self.wx_date = wx_date
         self.out_request = out_request
@@ -1157,7 +1195,7 @@ class FBP:
             raise ValueError('FBP class must be initialized before running calculations. Call "initialize" first.')
         self._wd_inv = self._aspect_inv = None
         self._d0_res = self._dj_res = self._fmc_res = None
-        self._wheat_warned = False
+        self._wheat_warned = set()
         self._bind_templates()
 
     def runFBP(self, block: np.ndarray | None = None) -> list:
@@ -1282,7 +1320,8 @@ class FBP:
                 prepared_values[key] = mask.array(value, mask=np.isnan(value))
             else:
                 prepared_values[key] = mask.array([value], mask=np.isnan([value]))
-        prepared_overrides = self._update_inputs(input_updates, overrides) if input_updates or overrides else {}
+        prepared_overrides = (self._update_inputs(input_updates, overrides, head_injection=prepared_values.get('hros'))
+                              if input_updates or overrides else {})
         # An explicit fme goes last so it wins over the one derived from a supplied fmc in this call.
         for key, value in sorted(prepared_values.items(), key=lambda item: item[0] == 'fme'):
             if key in overrides:

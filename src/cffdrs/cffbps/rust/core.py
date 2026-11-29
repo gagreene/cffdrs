@@ -213,9 +213,11 @@ class FBP:
         self._require()
         if self._accel_fused:
             self._grid.run_stage(name)  # raises the native AfterFused error
-        if name == 'calcISI_RSI_BE' and not self._wheat_warned:
-            inputs.warn_wheat_inputs(self._fuel, self._raw, self._grid.shape or (1,))
-            self._wheat_warned = True
+        if self._has_wheat and name in inputs.WHEAT_STAGE_CHECKS:
+            pending = inputs.WHEAT_STAGE_CHECKS[name] - self._wheat_warned
+            if pending:
+                inputs.warn_wheat_inputs(self._fuel, self._raw, self._grid.shape or (1,), pending)
+                self._wheat_warned.update(pending)
         masks = self._scalar_masks
         if name == 'calcAccelParam' and np.ma.getmaskarray(self._fuel).any():
             codes = np.broadcast_to(self._fuel.data, self._grid.shape or (1,))
@@ -269,7 +271,7 @@ class FBP:
         inputs.warn_wheat_inputs(next_fuel, raw, shape or (1,))
         if native_fuel is not None or native_values:
             self._grid.apply_inputs(native_fuel, native_values)
-        self._wheat_warned = True
+        self._wheat_warned = set(inputs.WHEAT_CHECKS)
         if fuel is not None:
             self._fuel = fuel.copy()
             self._has_wheat = inputs.wheat_selection(fuel).any()
@@ -414,7 +416,7 @@ class FBP:
         self.return_array = prepared.return_array
         self._fuel = verified.fuel_type.copy()
         self._has_wheat = inputs.wheat_selection(self._fuel).any()
-        self._wheat_warned = False
+        self._wheat_warned = set()
         self._inputs = model_inputs
         self._overrides = overrides
         self._raw = dict(prepared.raw)
@@ -433,7 +435,7 @@ class FBP:
         self._reset_masks()
         self._fmc_done = self._sfc_done = False
         self._injected.clear()
-        self._wheat_warned = False
+        self._wheat_warned = set()
         self._accel_done = False
         self._accel_fused = False
 
@@ -444,7 +446,7 @@ class FBP:
                                       "use backend='python' for block processing")
         self.reset()
         inputs.warn_wheat_inputs(self._fuel, self._raw, self._grid.shape or (1,))
-        self._wheat_warned = True
+        self._wheat_warned = set(inputs.WHEAT_CHECKS)
         self._grid.run()
         if self._scalar_masks is not None:
             flat_wind = self._scalar_wind_ignores_aspect()

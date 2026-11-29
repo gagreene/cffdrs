@@ -64,6 +64,14 @@ _COPIED_MODEL_INPUTS = {*NORMALISED_INPUTS, 'long'}
 MODEL_INPUTS = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'pc', 'pdf', 'gfl', 'gcf')
 REQUIRED_INPUTS = ('fuel_type', 'wx_date', 'lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui')
 WHEAT_WEATHER = ('temp', 'rh', 'cheney_mf_override')
+WHEAT_CHECKS = frozenset({'load', 'curing', 'moisture'})
+WHEAT_STAGE_CHECKS = {
+    'calcISI_RSI_BE': frozenset({'curing', 'moisture'}),
+    'calcROS': WHEAT_CHECKS,
+    'calcSFC': frozenset({'load'}),
+    'calcTFC': frozenset({'load'}),
+    'calcHFI': frozenset({'moisture'}),
+}
 
 
 class WheatInputWarning(UserWarning):
@@ -384,7 +392,8 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
     unmasked = False
     if 'fuel_type' in updates:
         fuel = prepare_fuel_type(updates['fuel_type'], convert_fuel_type_codes)
-        if fixed_shape and fuel[0].shape != shape and fuel[0].size != 1:
+        shape_bound = fixed_shape or wheat_selection(current_fuel).any() or wheat_selection(fuel[0]).any()
+        if shape_bound and fuel[0].shape != shape and fuel[0].size != 1:
             raise ValueError(f'fuel_type shape {fuel[0].shape} != grid shape {shape}')
         prospective_mask = fuel_mask_of(fuel[0])
         refresh = fuel_mask is not None or prospective_mask is not None
@@ -411,8 +420,10 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
         else:
             continue
         if name in WHEAT_WEATHER:
-            if value is not None and value.shape not in ((1,), shape):
-                raise ValueError(f'{name} shape {value.shape} != model shape {shape}')
+            if value is not None and value.shape != shape:
+                if value.size != 1:
+                    raise ValueError(f'{name} shape {value.shape} != model shape {shape}')
+                value = value.reshape(1)
         elif value is not None and (name in updates or unmasked):
             source = value
             value, clip = _fit_update_range(name, source, shape, fuel_mask, range_policy, fixed_shape)
@@ -577,28 +588,32 @@ class PreparedInputs(NamedTuple):
     range_policy: RangePolicy
     range_clips: tuple[InputRangeClip, ...]
 
-def warn_wheat_inputs(fuel, raw, shape):
+def warn_wheat_inputs(fuel, raw, shape, checks=WHEAT_CHECKS, *, grass=None):
     """Report corrections on the full grid before splicing wheat outputs."""
     cells = wheat_selection(fuel)
     if not cells.any():
         return
     cells = np.broadcast_to(cells, shape)
-    _, curing, defaulted = wheat_load_curing(fuel, raw, shape)
+    _, curing, defaulted = wheat_load_curing(fuel, raw, shape, grass=grass)
     temperature, humidity, moisture, curing = (
         np.broadcast_to(mask.asarray(value, dtype=float).filled(np.nan), shape)
         for value in (raw.get('temp'), raw.get('rh'), raw.get('cheney_mf_override'), curing)
     )
     am60 = ~np.isfinite(moisture)
     resolved = np.where(am60, 9.58 - .205 * temperature + .138 * np.clip(humidity, 0., 100.), moisture)
-    checks = (
-        ('RH clipped to 0-100%', am60 & np.isfinite(humidity) & ((humidity < 0) | (humidity > 100))),
-        ('Mf clipped to 2-24%', np.isfinite(resolved) & ((resolved < 2) | (resolved > 24))),
-        ('curing outside 20-100%', np.isfinite(curing) & ((curing < 20) | (curing > 100))),
+    diagnostics = (
+        ('moisture', 'RH clipped to 0-100%', am60 & np.isfinite(humidity) & ((humidity < 0) | (humidity > 100))),
+        ('moisture', 'Mf clipped to 2-24%', np.isfinite(resolved) & ((resolved < 2) | (resolved > 24))),
+        ('curing', 'curing outside 20-100%', np.isfinite(curing) & ((curing < 20) | (curing > 100))),
     )
-    for action, selected in checks:
+    for kind, action, selected in diagnostics:
+        if kind not in checks:
+            continue
         count = np.count_nonzero(cells & selected)
         if count:
             warn(f'Wheat {action} on {count} cell(s)', WheatInputWarning, stacklevel=3)
+    if 'load' not in checks:
+        return
     codes = np.broadcast_to(mask.filled(fuel, 0), shape)
     for code, load in constants.WHEAT_CONSUMED_LOADS.items():
         count = np.count_nonzero(defaulted & (codes == code))
@@ -606,7 +621,7 @@ def warn_wheat_inputs(fuel, raw, shape):
             warn(f'Wheat consumed load defaults to {load:g} kg/mÂ² for fuel {code} on {count} cell(s)',
                  WheatInputWarning, stacklevel=3)
 
-def wheat_load_curing(fuel, raw, shape):
+def wheat_load_curing(fuel, raw, shape, *, grass=None):
     """Resolve consumed load and curing for all selected wheat cells."""
     data = np.broadcast_to(mask.filled(fuel, 0), shape)
     defaults = np.select([data == code for code in constants.WHEAT_CODES],
@@ -623,6 +638,12 @@ def wheat_load_curing(fuel, raw, shape):
         curing = 100.
     elif curing is None or raw.get('gcf_scalar_nan'):
         curing = np.nan
+    if grass is not None:
+        load = np.broadcast_to(mask.asarray(grass[0], dtype=float).filled(np.nan), shape)
+        live_missing = np.isnan(load) & np.isfinite(defaults)
+        defaulted = (missing_load & (load == effective_load)) | live_missing
+        effective_load = np.minimum(np.where(live_missing, defaults, load), 100.)
+        return effective_load, grass[1], defaulted
     return effective_load, curing, missing_load
 
 def wheat_selection(fuel):

@@ -47,6 +47,17 @@ def test_python_wheat_scalar_matches_conpyro(backend, fuel, label, load, slope):
     assert model.getParams(['fuel_type']) == [fuel]
 
 
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+@pytest.mark.parametrize('row', _ORACLE['class_cases'], ids=lambda row: f"{row['fuel']}-{row['case']}")
+def test_wheat_cffdrs_pipeline_matches_conpyro_class_fixture(backend, row):
+    expected = row['cffdrs_outputs']
+    values = {name: np.nan if value is None else value for name, value in row['inputs'].items()}
+    model = _build(backend, fuel_type=row['fuel'], out_request=list(expected), **values)
+    np.testing.assert_allclose(model.runFBP(), [np.nan if value is None else value for value in expected.values()],
+                               rtol=1e-10, atol=1e-10, equal_nan=True)
+
+
 @pytest.mark.parametrize('backend', ('python', 'rust'))
 def test_mixed_weather_masks_and_explicit_legacy_load(backend):
     model = _build(backend, fuel_type=np.array([2, 14, 30, 31, 32, 19, 20, 29]),
@@ -91,6 +102,85 @@ def test_wheat_warnings_are_counted_and_rollback_when_raised(backend):
     with pytest.warns(WheatInputWarning, match='RH clipped.*3 cell') as captured:
         model.rh = 150.
     assert len(captured) == 1
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+def test_grass_input_attributes_report_effective_wheat_defaults(backend):
+    model = _build(backend, fuel_type=np.array([14, 30, 31, 32]), ffmc=90, bui=80, cheney_mf_override=8.)
+    np.testing.assert_allclose(model.gfl, [.35, .53, .39, .32])
+    np.testing.assert_allclose(model.gcf, [80., 100., 100., 100.])
+    with catch_warnings():
+        simplefilter('ignore', WheatInputWarning)
+        model.gcf = 0.
+    np.testing.assert_allclose(model.gcf, [.1, 0., 0., 0.])
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_inplace_wheat_grass_inputs_affect_next_run():
+    model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=8.)
+    model.gfl[0] = 0.2
+    model.gcf[1] = 50.
+    _, _, head, _, _, load, *_ = model.runFBP()
+    np.testing.assert_allclose(load, [.2, .39])
+    assert head[1] < _build('python', fuel_type=31, cheney_mf_override=8.).runFBP()[2]
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_inplace_moisture_edit_checks_weather_fallback():
+    model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=np.array([8., 8.]))
+    model.cheney_mf_override[0] = np.nan
+    with pytest.raises(ValueError, match='temp and rh'):
+        model.runFBP()
+
+
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+def test_combined_fuel_update_checks_injection_shape_before_mutation(backend):
+    model = _build(backend, fuel_type=np.array([14, 14]), ffmc=90, bui=80,
+                   out_request=['fuel_type', 'hros'])
+    before = model.runFBP()
+    with pytest.raises(ValueError, match='shape|broadcast'):
+        model.setParams({'fuel_type': np.array([30, 31]), 'cheney_mf_override': 8., 'hros': np.ones(3)})
+    for actual, expected in zip(model.runFBP(), before, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+def test_replacement_fuel_shape_is_checked_before_a_wheat_transition(backend):
+    model = _build(backend, fuel_type=np.array([30, 31]), cheney_mf_override=8., gfl=.4,
+                   out_request=['fuel_type', 'hros'])
+    before = model.runFBP()
+    with pytest.raises(ValueError, match='shape'):
+        model.setParams({'fuel_type': np.array([14, 2, 14]), 'ffmc': 90., 'bui': 80.})
+    for actual, expected in zip(model.runFBP(), before, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+def test_size_one_weather_update_broadcasts(backend):
+    model = _build(backend, fuel_type=np.array([31, 32]), temp=30., rh=20., gfl=.4)
+    before = model.runFBP()[2]
+    model.temp = np.array(31.)
+    model.rh = np.array([[20.]])
+    assert np.all(model.runFBP()[2] > before)
+
+
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+def test_first_staged_consumer_warns_once_for_each_wheat_input(backend):
+    with catch_warnings():
+        simplefilter('ignore', WheatInputWarning)
+        model = _build(backend, fuel_type=32, gcf=10., cheney_mf_override=8.)
+    model.reset()
+    with pytest.warns(WheatInputWarning, match='consumed load.*1 cell') as captured:
+        model.calcSFC()
+    assert len(captured) == 1
+    with pytest.warns(WheatInputWarning, match='curing outside.*1 cell') as captured:
+        model.calcROS()
+    assert len(captured) == 1
+    with catch_warnings():
+        simplefilter('error', WheatInputWarning)
+        model.calcSFC()
+        model.calcROS()
 
 
 @pytest.mark.parametrize('backend', ('python', 'rust'))

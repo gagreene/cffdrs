@@ -1785,5 +1785,734 @@
         18.722643622652495
       ]
     }
+  ],
+  "class_recipe": "Pinned tools.scientific_test_support.grass_model, stand_type=CFFDRS code-10, default selector, terrain wind on. The CFFDRS aspect -1 expectation uses the flat ConPyro run. CFFDRS final SFC/TFC follow effective HROS when spread is zero or missing. Null input weather means supplied NaN.",
+  "class_cases": [
+    {
+      "case": "flat",
+      "fuel": 30,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 0.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 82.3312987085263,
+        "bros": 1.0832211853697775,
+        "sros": 82.3312987085263,
+        "sfc": 0.53,
+        "tfc": 0.53,
+        "hfi": 13491.716641667512,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 82.3312987085263,
+        "bros": 1.0832211853697775,
+        "sros": 82.3312987085263,
+        "sfc": 0.53,
+        "tfc": 0.53,
+        "hfi": 13491.716641667512,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 6
+      }
+    },
+    {
+      "case": "slope",
+      "fuel": 30,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 40.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 24.405441164201495,
+        "raz": 55.03371197419522,
+        "hros": 99.41488140565255,
+        "bros": 1.0824928754980947,
+        "sros": 99.41488140565255,
+        "sfc": 0.53,
+        "tfc": 0.53,
+        "hfi": 16291.221332952697,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 24.405441164201495,
+        "raz": 55.03371197419522,
+        "hros": 99.41488140565255,
+        "bros": 1.0824928754980947,
+        "sros": 99.41488140565255,
+        "sfc": 0.53,
+        "tfc": 0.53,
+        "hfi": 16291.221332952697,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 6
+      }
+    },
+    {
+      "case": "aspect_flat_sentinel",
+      "fuel": 30,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": -1.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 40.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 82.3312987085263,
+        "bros": 1.0832211853697775,
+        "sros": 82.3312987085263,
+        "sfc": 0.53,
+        "tfc": 0.53,
+        "hfi": 13491.716641667512,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 82.3312987085263,
+        "bros": 1.0832211853697775,
+        "sros": 82.3312987085263,
+        "sfc": 0.53,
+        "tfc": 0.53,
+        "hfi": 13491.716641667512,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 6
+      }
+    },
+    {
+      "case": "extinction",
+      "fuel": 30,
+      "inputs": {
+        "ws": 5.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 0.0,
+        "cheney_mf_override": 24.0
+      },
+      "resolved_mf": 24.0,
+      "conpyro_outputs": {
+        "wsv": 5.0,
+        "raz": 90.0,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.53,
+        "tfc": 0.53,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 5.0,
+        "raz": 90.0,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    },
+    {
+      "case": "missing_weather",
+      "fuel": 30,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": null,
+        "rh": null,
+        "slope": 0.0
+      },
+      "resolved_mf": null,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": null,
+        "bros": null,
+        "sros": null,
+        "sfc": 0.53,
+        "tfc": 0.53,
+        "hfi": null,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": null,
+        "bros": null,
+        "sros": null,
+        "sfc": null,
+        "tfc": null,
+        "hfi": null,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    },
+    {
+      "case": "zero_load",
+      "fuel": 30,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "gfl": 0.0,
+        "temp": null,
+        "rh": null,
+        "slope": 40.0
+      },
+      "resolved_mf": null,
+      "conpyro_outputs": {
+        "wsv": null,
+        "raz": null,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": null,
+        "raz": null,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    },
+    {
+      "case": "flat",
+      "fuel": 31,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 0.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 69.43959544756737,
+        "bros": 0.9136068794275201,
+        "sros": 69.43959544756737,
+        "sfc": 0.39,
+        "tfc": 0.39,
+        "hfi": 8373.329175703824,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 69.43959544756737,
+        "bros": 0.9136068794275201,
+        "sros": 69.43959544756737,
+        "sfc": 0.39,
+        "tfc": 0.39,
+        "hfi": 8373.329175703824,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 5
+      }
+    },
+    {
+      "case": "slope",
+      "fuel": 31,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 40.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 26.15745832072363,
+        "raz": 49.871444402879916,
+        "hros": 89.66303506907857,
+        "bros": 0.9142202847946554,
+        "sros": 89.66303506907857,
+        "sfc": 0.39,
+        "tfc": 0.39,
+        "hfi": 10811.959699462395,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 26.15745832072363,
+        "raz": 49.871444402879916,
+        "hros": 89.66303506907857,
+        "bros": 0.9142202847946554,
+        "sros": 89.66303506907857,
+        "sfc": 0.39,
+        "tfc": 0.39,
+        "hfi": 10811.959699462395,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 6
+      }
+    },
+    {
+      "case": "aspect_flat_sentinel",
+      "fuel": 31,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": -1.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 40.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 69.43959544756737,
+        "bros": 0.9136068794275201,
+        "sros": 69.43959544756737,
+        "sfc": 0.39,
+        "tfc": 0.39,
+        "hfi": 8373.329175703824,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 69.43959544756737,
+        "bros": 0.9136068794275201,
+        "sros": 69.43959544756737,
+        "sfc": 0.39,
+        "tfc": 0.39,
+        "hfi": 8373.329175703824,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 5
+      }
+    },
+    {
+      "case": "extinction",
+      "fuel": 31,
+      "inputs": {
+        "ws": 5.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 0.0,
+        "cheney_mf_override": 24.0
+      },
+      "resolved_mf": 24.0,
+      "conpyro_outputs": {
+        "wsv": 5.0,
+        "raz": 90.0,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.39,
+        "tfc": 0.39,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 5.0,
+        "raz": 90.0,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    },
+    {
+      "case": "missing_weather",
+      "fuel": 31,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": null,
+        "rh": null,
+        "slope": 0.0
+      },
+      "resolved_mf": null,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": null,
+        "bros": null,
+        "sros": null,
+        "sfc": 0.39,
+        "tfc": 0.39,
+        "hfi": null,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": null,
+        "bros": null,
+        "sros": null,
+        "sfc": null,
+        "tfc": null,
+        "hfi": null,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    },
+    {
+      "case": "zero_load",
+      "fuel": 31,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "gfl": 0.0,
+        "temp": null,
+        "rh": null,
+        "slope": 40.0
+      },
+      "resolved_mf": null,
+      "conpyro_outputs": {
+        "wsv": null,
+        "raz": null,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": null,
+        "raz": null,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    },
+    {
+      "case": "flat",
+      "fuel": 32,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 0.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 34.6778090555563,
+        "bros": 0.45625100077883707,
+        "sros": 34.6778090555563,
+        "sfc": 0.32,
+        "tfc": 0.32,
+        "hfi": 3431.0575681365835,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 34.6778090555563,
+        "bros": 0.45625100077883707,
+        "sros": 34.6778090555563,
+        "sfc": 0.32,
+        "tfc": 0.32,
+        "hfi": 3431.0575681365835,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 4
+      }
+    },
+    {
+      "case": "slope",
+      "fuel": 32,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 40.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 26.11152645816301,
+        "raz": 49.99116025182398,
+        "hros": 44.701940780863644,
+        "bros": 0.4565482966128509,
+        "sros": 44.701940780863644,
+        "sfc": 0.32,
+        "tfc": 0.32,
+        "hfi": 4422.855318825307,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 26.11152645816301,
+        "raz": 49.99116025182398,
+        "hros": 44.701940780863644,
+        "bros": 0.4565482966128509,
+        "sros": 44.701940780863644,
+        "sfc": 0.32,
+        "tfc": 0.32,
+        "hfi": 4422.855318825307,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 5
+      }
+    },
+    {
+      "case": "aspect_flat_sentinel",
+      "fuel": 32,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": -1.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 40.0
+      },
+      "resolved_mf": 6.190000000000001,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 34.6778090555563,
+        "bros": 0.45625100077883707,
+        "sros": 34.6778090555563,
+        "sfc": 0.32,
+        "tfc": 0.32,
+        "hfi": 3431.0575681365835,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": 34.6778090555563,
+        "bros": 0.45625100077883707,
+        "sros": 34.6778090555563,
+        "sfc": 0.32,
+        "tfc": 0.32,
+        "hfi": 3431.0575681365835,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 1,
+        "fi_class": 4
+      }
+    },
+    {
+      "case": "extinction",
+      "fuel": 32,
+      "inputs": {
+        "ws": 5.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": 30.0,
+        "rh": 20.0,
+        "slope": 0.0,
+        "cheney_mf_override": 24.0
+      },
+      "resolved_mf": 24.0,
+      "conpyro_outputs": {
+        "wsv": 5.0,
+        "raz": 90.0,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.32,
+        "tfc": 0.32,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 5.0,
+        "raz": 90.0,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    },
+    {
+      "case": "missing_weather",
+      "fuel": 32,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "temp": null,
+        "rh": null,
+        "slope": 0.0
+      },
+      "resolved_mf": null,
+      "conpyro_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": null,
+        "bros": null,
+        "sros": null,
+        "sfc": 0.32,
+        "tfc": 0.32,
+        "hfi": null,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": 20.0,
+        "raz": 90.0,
+        "hros": null,
+        "bros": null,
+        "sros": null,
+        "sfc": null,
+        "tfc": null,
+        "hfi": null,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    },
+    {
+      "case": "zero_load",
+      "fuel": 32,
+      "inputs": {
+        "ws": 20.0,
+        "wd": 270.0,
+        "aspect": 180.0,
+        "gcf": 100.0,
+        "gfl": 0.0,
+        "temp": null,
+        "rh": null,
+        "slope": 40.0
+      },
+      "resolved_mf": null,
+      "conpyro_outputs": {
+        "wsv": null,
+        "raz": null,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0
+      },
+      "cffdrs_outputs": {
+        "wsv": null,
+        "raz": null,
+        "hros": 0.0,
+        "bros": 0.0,
+        "sros": 0.0,
+        "sfc": 0.0,
+        "tfc": 0.0,
+        "hfi": 0.0,
+        "cfb": 0.0,
+        "cfc": 0.0,
+        "fire_type": 0,
+        "fi_class": -99
+      }
+    }
   ]
 }
