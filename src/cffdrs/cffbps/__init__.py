@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .auto import AutoFBP as FBP
     from .auto import available_backends, fbpMultiprocessArray
+    from .common.input_ranges import InputRangeError as InputRangeError
+    from .common.input_ranges import InputRangeWarning as InputRangeWarning
     from .python import (
         convert_grid_codes,
         fbpFTCode_AlphaToNum_LUT,
@@ -16,6 +18,8 @@ __author__ = ["Gregory A. Greene"]
 
 __all__ = [
     "FBP",
+    "InputRangeError",
+    "InputRangeWarning",
     "available_backends",
     "convert_grid_codes",
     "fbpFTCode_AlphaToNum_LUT",
@@ -36,6 +40,10 @@ def __getattr__(name: str) -> Any:
         from .auto import fbpMultiprocessArray
 
         return fbpMultiprocessArray
+    if name in ('InputRangeError', 'InputRangeWarning'):
+        from .common import input_ranges
+
+        return getattr(input_ranges, name)
     if name in __all__:
         from . import python
 

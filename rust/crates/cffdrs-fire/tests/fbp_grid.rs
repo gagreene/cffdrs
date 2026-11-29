@@ -150,7 +150,7 @@ fn calc_fmc(g: &mut FbpGrid) -> Vec<Vec<f64>> {
 }
 
 /// `n` cells cycling through `fuels`, every input varying from cell to cell
-/// (including negative slope, aspect and wind speed, and zero curing, which
+/// (including zero slope, aspect, wind speed, and curing, which
 /// the normalisation changes), with NaN holes in `lat`, `ws`, `ffmc`, `bui`.
 fn data(n: usize, fuels: &[i32]) -> Data {
     let col = |k: usize, scale: f64, off: f64| -> Vec<f64> {
@@ -162,13 +162,13 @@ fn data(n: usize, fuels: &[i32]) -> Data {
         col(0, 12.0, 48.0),   // lat
         col(1, 30.0, -125.0), // long
         col(2, 1500.0, 0.0),  // elevation (0 at some cells)
-        col(3, 65.0, -5.0),   // slope (some negative)
-        col(4, 370.0, -10.0), // aspect (some negative)
+        col(3, 65.0, 0.0),    // slope
+        col(4, 360.0, 0.0),   // aspect
         col(5, 100.0, 0.0),   // pc
         col(6, 100.0, 0.0),   // pdf
         col(7, 1.0, 0.0),     // gfl
         col(8, 100.0, 0.0),   // gcf (0 at some cells)
-        col(9, 47.0, -2.0),   // ws (some negative)
+        col(9, 47.0, 0.0),    // ws
         col(10, 360.0, 0.0),  // wd
         col(11, 26.0, 70.0),  // ffmc
         col(12, 150.0, 0.0),  // bui
@@ -868,6 +868,138 @@ fn same(a: f64, b: f64) -> bool {
     a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
 }
 
+// ---- input range tests ----
+
+#[test]
+fn input_range_endpoints_and_adjacent_values() {
+    let data = data(1, &[2]);
+    let mut grid = data.grid(50.0, &[]);
+    for (field, low, high, tol) in [
+        (Field::Lat, -90.0_f64, Some(90.0_f64), 5e-5),
+        (Field::Long, -180.0, Some(180.0), 5e-5),
+        (Field::Slope, 0.0, None, 1e-6),
+        (Field::AspectIn, 0.0, Some(360.0), 5e-5),
+        (Field::Ws, 0.0, None, 1e-6),
+        (Field::WdIn, 0.0, Some(360.0), 5e-5),
+        (Field::Ffmc, 0.0, Some(101.0), 1e-5),
+        (Field::Bui, 0.0, None, 1e-6),
+        (Field::Pc, 0.0, Some(100.0), 1e-5),
+        (Field::Pdf, 0.0, Some(100.0), 1e-5),
+        (Field::Gfl, 0.0, None, 1e-6),
+        (Field::Gcf, 0.0, Some(100.0), 1e-5),
+    ] {
+        let lower = low - tol;
+        let expected = match field {
+            Field::Long => low.abs(),
+            Field::Gcf => 0.1,
+            _ => low,
+        };
+        for accepted in [low, lower] {
+            grid.set_const(field, accepted).unwrap();
+            assert_eq!(grid.get(field).unwrap(), [expected]);
+        }
+        let outside = f64::from_bits(lower.to_bits() + 1);
+        assert!(matches!(
+            grid.set(field, &[outside]),
+            Err(StageError::InputRange(_))
+        ));
+        if let Some(max) = high {
+            let upper = max + tol;
+            for accepted in [max, upper] {
+                grid.set_const(field, accepted).unwrap();
+                assert_eq!(grid.get(field).unwrap(), [max]);
+            }
+            assert!(matches!(
+                grid.set_const(field, f64::from_bits(upper.to_bits() + 1)),
+                Err(StageError::InputRange(_))
+            ));
+        }
+        for missing_or_invalid in [f64::NEG_INFINITY, f64::INFINITY] {
+            assert!(matches!(
+                grid.set_const(field, missing_or_invalid),
+                Err(StageError::InputRange(_))
+            ));
+        }
+        grid.set_const(field, f64::NAN).unwrap();
+        assert!(grid.get(field).unwrap()[0].is_nan());
+    }
+}
+
+#[test]
+fn input_range_rejects_active_cells() {
+    let d = data(4, &[2]);
+    let input = GridInput {
+        ws: PerCell::Const(-9999.0),
+        ..d.input(50.0)
+    };
+    let GridError::InputRange(err) = FbpGrid::new(&input, &[]).unwrap_err() else {
+        panic!("expected range error")
+    };
+    assert_eq!((err.input_name, err.count), ("ws", 4));
+    assert_eq!(err.sample[3].0, 3);
+    assert_eq!(err.likely_nodata[0].get(), -9999.0);
+    assert!(matches!(
+        cffdrs_fire::grid::run_grid(&input),
+        Err(GridError::InputRange(_))
+    ));
+}
+
+#[test]
+fn input_range_mutations_preserve_hidden_values() {
+    let d = data(3, &[2, 0, 20]);
+    let input = GridInput {
+        ws: (&[0.0, -9999.0, -1e-6]).into(),
+        ..d.input(50.0)
+    };
+    let mut grid = FbpGrid::new(&input, &[]).unwrap();
+    assert_eq!(grid.get(Field::Ws).unwrap()[2], 0.0);
+    assert!(matches!(
+        grid.set_fuel(&[2, 2, 20]),
+        Err(GridError::InputRange(_))
+    ));
+    assert_eq!(grid.get(Field::FuelType).unwrap(), [2.0, 0.0, 20.0]);
+    for field in [Field::AspectIn, Field::Aspect, Field::WdIn, Field::Wd] {
+        let Err(StageError::InputRange(err)) = grid.set_const(field, 361.0) else {
+            panic!("expected error")
+        };
+        assert_eq!(err.count, 2);
+    }
+    grid.set_const(Field::Ws, 5.0).unwrap();
+    grid.set_fuel(&[2, 2, 20]).unwrap();
+}
+
+#[test]
+fn input_range_flat_scalar_and_grid() {
+    let d = data(2, &[2]);
+    let mut cell = d.cell(1, 50.0);
+    cell.aspect_deg = -1.0;
+    cell.slope_pct = 87.0;
+    let flat = cffdrs_fire::fbp::try_run(&cell).unwrap();
+    cell.aspect_deg = 0.0;
+    cell.slope_pct = 0.0;
+    let expected = run(&cell);
+    assert_eq!(flat.sf, expected.sf);
+    assert_eq!(flat.wsv, expected.wsv);
+    assert_eq!(flat.raz, expected.raz);
+    cell.slope_pct = -1.00001e-6;
+    assert!(cffdrs_fire::fbp::try_run(&cell).is_err());
+    let grid = GridInput {
+        aspect_deg: (-1.0).into(),
+        slope_pct: (&[f64::NAN, 87.0]).into(),
+        ..d.input(50.0)
+    };
+    let mut g = FbpGrid::new(&grid, &[Field::Sf, Field::Raz, Field::Wsv]).unwrap();
+    assert_staged_equals_fused(&d.grid(50.0, &outputs()), "ordinary terrain");
+    g.run_planned(1).unwrap();
+    let sf = g.get(Field::Sf).unwrap();
+    assert!(sf[0].is_nan());
+    assert_eq!(sf[1], 1.0);
+    assert_eq!(g.get(Field::Wsv).unwrap()[1], expected.wsv);
+    assert_eq!(g.get(Field::Raz).unwrap()[1], expected.raz);
+    g.run_fused(1).unwrap();
+    assert_eq!(g.get(Field::Wsv).unwrap()[1], expected.wsv);
+}
+
 // ---- other tests ----
 
 #[test]
@@ -1114,7 +1246,8 @@ fn thread_counts_are_bit_identical() {
 
 #[test]
 fn normalisation_is_idempotent() {
-    let raw = data(500, &MIXED);
+    let mut raw = data(500, &MIXED);
+    raw.cols[SLOPE][0] = -1e-6;
     let mut norm = raw.clone();
     let clamp0 = |v: &mut f64| {
         if *v < 0.0 {

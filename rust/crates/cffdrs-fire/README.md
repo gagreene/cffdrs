@@ -50,6 +50,11 @@ assert!(severities[1] > severities[0]);
 
 ## One cell
 
+Use `cffdrs_fire::cffbps::fbp::try_run(&input)` for checked caller inputs. It
+reports the input name, allowed bounds, invalid count and sample values.
+Grid creation and input updates also check ranges. The existing infallible
+`run(&input)` is available for prepared scalar inputs.
+
 ```rust
 use cffdrs_fire::fbp::{run, FbpInput};
 

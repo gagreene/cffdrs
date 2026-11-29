@@ -149,7 +149,7 @@ impl Stage {
         use Field as F;
         match self {
             Stage::InvertWindAspect => &[F::WdIn, F::AspectIn],
-            Stage::CalcSf => &[F::Slope],
+            Stage::CalcSf => &[F::Slope, F::AspectIn],
             Stage::CalcIsz => &[F::Ffmc],
             Stage::CalcFmc => &[
                 F::Lat,
@@ -165,6 +165,7 @@ impl Stage {
                 F::Isz,
                 F::Sf,
                 F::Slope,
+                F::AspectIn,
                 F::Pc,
                 F::Pdf,
                 F::Bui,
@@ -280,7 +281,7 @@ mod tests {
             &["wd_in", "aspect_in"],
             &["wd", "aspect"],
         ),
-        ("calcSF", &["slope"], &["sf"]),
+        ("calcSF", &["slope", "aspect_in"], &["sf"]),
         ("calcISZ", &["ffmc"], &["m", "fF", "isz"]),
         (
             "calcFMC",
@@ -302,6 +303,7 @@ mod tests {
                 "isz",
                 "sf",
                 "slope",
+                "aspect_in",
                 "pc",
                 "pdf",
                 "bui",

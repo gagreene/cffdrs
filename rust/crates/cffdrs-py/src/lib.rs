@@ -4,6 +4,7 @@
 
 mod cffwis;
 mod fbp_grid;
+mod range_error;
 use cffdrs_fire::grid::{run_grid_with_threads, GridInput, PerCell};
 use numpy::{PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
@@ -166,7 +167,7 @@ fn run_fbp_grid<'py>(
     };
     let grids = py
         .detach(|| run_grid_with_threads(&input, threads))
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        .map_err(|e| range_error::grid_error(py, &e, &[nrows, ncols]))?;
 
     let out = PyDict::new(py);
     for (name, v) in [

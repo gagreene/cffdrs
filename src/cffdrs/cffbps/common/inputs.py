@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime as dt
 from operator import itemgetter
 from typing import NamedTuple
+from warnings import warn
 
 import numpy as np
 from numpy import ma as mask
@@ -17,6 +18,7 @@ from numpy import ma as mask
 from . import constants
 from .constants import fbpFTCode_AlphaToNum_LUT
 from .fmc_inputs import coerce_override
+from .input_ranges import InputRangeClip, InputRangeWarning, RangePolicy, parse_range_policy, validate_input_range
 
 MaskedArray = mask.MaskedArray
 
@@ -55,6 +57,10 @@ NORMALISED_INPUTS = {'slope': None, 'aspect': None, 'ws': None, 'ffmc': None, 'b
 #: left alone (masking them would only add four full-size masks and slow every masked-array operation).
 FUEL_MASKED_NAMES = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'd0', 'dj', 'fmc')
 
+# These fields previously allocated arrays during computational normalization.
+_COPIED_MODEL_INPUTS = {*NORMALISED_INPUTS, 'long'}
+
+MODEL_INPUTS = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'pc', 'pdf', 'gfl', 'gcf')
 REQUIRED_INPUTS = ('fuel_type', 'wx_date', 'lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui')
 
 
@@ -75,6 +81,78 @@ def _coerce(name: str, value, default: float | None = None) -> MaskedArray:
             value = default
         return mask.array([value])
     return mask.array([value], mask=np.isnan([value]))
+
+
+def _fit_update_range(name, value, shape, fuel_mask, out_of_range, fixed_shape):
+    """Check values on their effective footprint without expanding valid broadcast inputs."""
+    if fixed_shape:
+        if value.shape != shape and value.size != 1:
+            raise ValueError(f'input shape {value.shape} != grid shape {shape}')
+        if value.ndim > 1 and value.size == 1 and value.shape != shape:
+            value = value.reshape(1)
+    else:
+        if value.size != 1:
+            shape = np.broadcast_shapes(shape, value.shape)
+        if fuel_mask is not None and fuel_mask.size != 1:
+            shape = np.broadcast_shapes(shape, fuel_mask.shape)
+    source = value
+    if value.size != 1 and value.shape != shape:
+        data = np.broadcast_to(mask.getdata(value), shape)
+        missing = np.broadcast_to(mask.getmaskarray(value), shape) if value.mask is not mask.nomask else mask.nomask
+        source = mask.array(data, mask=missing, copy=False)
+    if fuel_mask is not None and fuel_mask.shape != shape:
+        fuel_mask = np.broadcast_to(fuel_mask, shape) if shape else fuel_mask.reshape(())
+    adjusted, clip = validate_input_range(name, source, shape=shape, fuel_mask=fuel_mask, out_of_range=out_of_range)
+    return (value if adjusted is source else adjusted), clip
+
+
+def _verify_input_details(*,
+                  fuel_type: int | str | np.ndarray,
+                  wx_date: int,
+                  lat, long, elevation, slope, aspect, ws, wd, ffmc, bui,
+                  pc, pdf, gfl, gcf, d0, dj, out_request,
+                  convert_fuel_type_codes: bool, shape: tuple[int, ...],
+                  range_policy: RangePolicy = 'error', fmc=None,
+                  copy_inputs=False) -> tuple[VerifiedInputs, tuple[InputRangeClip, ...]]:
+    """Check caller values before applying computational conventions or the fuel mask."""
+    fuel_type, ftypes = prepare_fuel_type(fuel_type, convert_fuel_type_codes)
+    validate_wx_date(wx_date)
+
+    # Display model coordinates even when either fuel or a numeric input is a scalar.
+    fuel_mask = fuel_mask_of(fuel_type)
+    if fuel_mask is not None and fuel_mask.shape != shape:
+        fuel_mask = np.broadcast_to(fuel_mask, shape) if shape else fuel_mask.reshape(())
+    supplied = (lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf)
+    adjusted = {}
+    clips = []
+    for name, value in zip(MODEL_INPUTS, supplied, strict=True):
+        coerced = _coerce(name, value, default=NORMALISED_INPUTS.get(name))
+        value, clip = validate_input_range(name, coerced, shape=shape, fuel_mask=fuel_mask,
+                                           out_of_range=range_policy)
+        if value is coerced and (copy_inputs or name in _COPIED_MODEL_INPUTS):
+            value = value.copy()
+        adjusted[name] = value
+        if clip is not None:
+            clips.append(clip)
+
+    # Verify d0 and dj (scalars, arrays or masked arrays; NaN and masked cells are missing; no range limit on
+    # d0, dj is floored and clipped to the year at calculation time, see fmc_inputs)
+    d0 = coerce_override('d0', d0)
+    dj = coerce_override('dj', dj)
+    fmc = coerce_override('fmc', fmc)
+
+    # Verify out_request
+    if not isinstance(out_request, (list, tuple, type(None))):
+        raise TypeError('out_request must be a list, tuple, or None')
+
+    verified = VerifiedInputs(
+        fuel_type=fuel_type, ftypes=ftypes, lat=adjusted['lat'], long=adjusted['long'],
+        elevation=adjusted['elevation'], slope=adjusted['slope'], aspect=adjusted['aspect'],
+        ws=adjusted['ws'], wd=adjusted['wd'], ffmc=adjusted['ffmc'], bui=adjusted['bui'],
+        pc=adjusted['pc'], pdf=adjusted['pdf'], gfl=adjusted['gfl'], gcf=adjusted['gcf'],
+        d0=d0, dj=dj, fmc=fmc,
+    )
+    return verified, tuple(clips)
 
 
 def apply_fuel_mask(value, fuel_mask):
@@ -194,23 +272,32 @@ def fuel_mask_of(fuel_type) -> np.ndarray | None:
 
 
 def normalize_input(name: str, value) -> MaskedArray:
-    """Coerce one of the nine normalised inputs to a masked array and apply its rule.
-
-    Used by ``verify_inputs`` and by every route that changes an input after initialisation, so an
-    updated model equals one initialised with the same value. Rules: ``slope`` is limited below at 0;
-    a negative ``aspect`` becomes 270 (flat terrain); negative ``ws``, ``ffmc``, ``bui``, ``pc``, ``pdf``
-    and ``gfl`` become 0; ``gcf`` of 0 becomes 0.1. A NaN scalar ``pc``/``pdf``/``gfl``/``gcf`` takes its default.
-    """
+    """Apply legacy coercion to a field on a model awaiting initialization."""
     if name not in NORMALISED_INPUTS:
         raise ValueError(f'{name} is not a normalised input')
     value = _coerce(name, value, default=NORMALISED_INPUTS[name])
     if name == 'slope':
         return mask.clip(value, 0, None)  # Limit the lower slope value to 0
     if name == 'aspect':
-        return mask.where(value < 0, 270, value)  # Negative aspect represents "flat" terrain
+        return mask.where(value < 0, 270, value)
     if name == 'gcf':
-        return mask.where(value == 0, 0.1, value)  # Set to 0.1% if 0%
+        return normalize_model_input(name, value)
     return mask.where(value < 0, 0, value)  # Set to 0 if negative
+
+
+def normalize_model_input(name: str, value):
+    """Apply the computational convention to an already range-checked input."""
+    if value is None:
+        return None
+    if name == 'long':
+        # The only signed integer minimum within the longitude domain is
+        # int8(-128), whose positive magnitude requires a wider type.
+        if value.dtype == np.int8 and (value == np.iinfo(np.int8).min).any():
+            value = value.astype(np.int16)
+        return np.absolute(value)
+    if name == 'gcf':
+        return mask.where(value == 0, 0.1, value)
+    return value
 
 
 def prepare_fuel_type(fuel_type, convert_fuel_type_codes: bool):
@@ -251,9 +338,52 @@ def prepare_fuel_type(fuel_type, convert_fuel_type_codes: bool):
     return fuel_type, ftypes
 
 
+def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, convert_fuel_type_codes,
+                          fixed_shape: bool = False) -> PreparedInputUpdates:
+    """Prepare input changes and recheck values exposed by a prospective fuel change."""
+    fuel = None
+    fuel_mask = fuel_mask_of(current_fuel)
+    refresh = False
+    unmasked = False
+    if 'fuel_type' in updates:
+        fuel = prepare_fuel_type(updates['fuel_type'], convert_fuel_type_codes)
+        if fixed_shape and fuel[0].shape != shape and fuel[0].size != 1:
+            raise ValueError(f'fuel_type shape {fuel[0].shape} != grid shape {shape}')
+        prospective_mask = fuel_mask_of(fuel[0])
+        refresh = fuel_mask is not None or prospective_mask is not None
+        unmasked = fuel_mask is not None and (prospective_mask is None or (fuel_mask & ~prospective_mask).any())
+        fuel_mask = prospective_mask
+
+    adjusted = {}
+    values = {}
+    clips = []
+    for name in MODEL_INPUTS:
+        if name in updates:
+            supplied = updates[name]
+            value = None if supplied is None and not fixed_shape else _coerce(
+                name, supplied, default=NORMALISED_INPUTS.get(name))
+        elif refresh:
+            value = raw.get(name)
+        else:
+            continue
+        if value is not None and (name in updates or unmasked):
+            source = value
+            value, clip = _fit_update_range(name, source, shape, fuel_mask, range_policy, fixed_shape)
+            if name in updates and (fixed_shape or name in _COPIED_MODEL_INPUTS):
+                if np.shares_memory(value.data, source.data):
+                    value = value.copy()
+            if clip is not None:
+                clips.append(clip)
+        adjusted[name] = value
+        normalized = normalize_model_input(name, value)
+        values[name] = apply_fuel_mask(normalized, fuel_mask) if name in FUEL_MASKED_NAMES else normalized
+
+    return PreparedInputUpdates(fuel, fuel_mask, refresh, adjusted, values, tuple(clips))
+
+
 def prepare_inputs(*, fuel_type, wx_date, lat, long, elevation, slope, aspect, ws, wd,
                    ffmc, bui, pc, pdf, gfl, gcf, d0, dj, out_request,
-                   convert_fuel_type_codes, fmc=None) -> PreparedInputs:
+                   convert_fuel_type_codes, fmc=None, out_of_range='error', copy_inputs=False) -> PreparedInputs:
     """Check the required parameters, detect array input and validate/coerce every input.
 
     :raises ValueError: listing every missing required parameter
@@ -265,15 +395,21 @@ def prepare_inputs(*, fuel_type, wx_date, lat, long, elevation, slope, aspect, w
         raise ValueError(f'Missing required parameters: {missing}')
     return_array, ref_array, ref_int_array = check_array(
         [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf])
-    verified = verify_inputs(
+    range_policy = parse_range_policy(out_of_range)
+    shape = ref_array.shape if return_array else ()
+    verified, clips = _verify_input_details(
         fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation, slope=slope,
         aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf, gfl=gfl, gcf=gcf,
-        d0=d0, dj=dj, fmc=fmc, out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes)
-    raw = {name: getattr(verified, name) for name in FUEL_MASKED_NAMES}
+        d0=d0, dj=dj, fmc=fmc, out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes,
+        shape=shape, range_policy=range_policy, copy_inputs=copy_inputs)
+    raw = {name: getattr(verified, name) for name in (*MODEL_INPUTS, 'd0', 'dj', 'fmc')}
     fuel_mask = fuel_mask_of(verified.fuel_type)
+    normalized = {name: normalize_model_input(name, value) for name, value in raw.items()}
     if fuel_mask is not None:
-        verified = verified._replace(**{name: apply_fuel_mask(value, fuel_mask) for name, value in raw.items()})
-    return PreparedInputs(verified, return_array, ref_array, ref_int_array, raw)
+        for name in FUEL_MASKED_NAMES:
+            normalized[name] = apply_fuel_mask(normalized[name], fuel_mask)
+    return PreparedInputs(verified._replace(**normalized), return_array, ref_array, ref_int_array,
+                          raw, range_policy, clips)
 
 
 def validate_wx_date(wx_date) -> int:
@@ -294,60 +430,53 @@ def verify_inputs(*,
                   lat, long, elevation, slope, aspect, ws, wd, ffmc, bui,
                   pc, pdf, gfl, gcf, d0, dj, out_request,
                   convert_fuel_type_codes: bool, fmc=None) -> VerifiedInputs:
-    """Validate all inputs and coerce them to masked numpy arrays.
-
-    :return: :class:`VerifiedInputs` with the coerced fields plus ``ftypes``
-        (unique valid fuel-type codes present).
-    """
-    # ### VERIFY ALL INPUTS AND CONVERT TO MASKED NUMPY ARRAYS
-    # Verify fuel_type
-    fuel_type, ftypes = prepare_fuel_type(fuel_type, convert_fuel_type_codes)
-
-    # Verify wx_date
-    validate_wx_date(wx_date)
-
-    # Coerce every numeric input to a masked array (one shared helper; see _coerce) and apply the
-    # normalisation rules (one shared helper; see normalize_input)
-    lat = _coerce('lat', lat)
-    long = np.absolute(_coerce('long', long))  # Get absolute longitude values
-    elevation = _coerce('elevation', elevation)
-    slope = normalize_input('slope', slope)
-    aspect = normalize_input('aspect', aspect)
-    ws = normalize_input('ws', ws)
-    wd = _coerce('wd', wd)
-    ffmc = normalize_input('ffmc', ffmc)
-    bui = normalize_input('bui', bui)
-    pc = normalize_input('pc', pc)
-    pdf = normalize_input('pdf', pdf)
-    gfl = normalize_input('gfl', gfl)
-    gcf = normalize_input('gcf', gcf)
-
-    # Verify d0 and dj (scalars, arrays or masked arrays; NaN and masked cells are missing; no range limit on
-    # d0, dj is floored and clipped to the year at calculation time, see fmc_inputs)
-    d0 = coerce_override('d0', d0)
-    dj = coerce_override('dj', dj)
-    fmc = coerce_override('fmc', fmc)
-
-    # Verify out_request
-    if not isinstance(out_request, (list, tuple, type(None))):
-        raise TypeError('out_request must be a list, tuple, or None')
-
-    return VerifiedInputs(
-        fuel_type=fuel_type, ftypes=ftypes,
-        lat=lat, long=long, elevation=elevation, slope=slope, aspect=aspect,
-        ws=ws, wd=wd, ffmc=ffmc, bui=bui,
-        pc=pc, pdf=pdf, gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc,
+    """Return validated, normalized input fields before applying the fuel mask."""
+    return_array, ref_array, _ = check_array(
+        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf])
+    verified, _ = _verify_input_details(
+        fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
+        slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui,
+        pc=pc, pdf=pdf, gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
+        convert_fuel_type_codes=convert_fuel_type_codes, shape=ref_array.shape if return_array else (),
     )
+    return verified._replace(**{name: normalize_model_input(name, getattr(verified, name))
+                                for name in MODEL_INPUTS})
+
+
+def verify_parameter_updates(updates) -> dict[str, MaskedArray | None]:
+    """Preflight the date and overrides before a named update changes the model."""
+    if 'wx_date' in updates:
+        validate_wx_date(updates['wx_date'])
+    return {name: coerce_override(name, updates[name]) for name in ('d0', 'dj', 'fmc') if name in updates}
+
+
+def warn_input_range_clips(clips: tuple[InputRangeClip, ...]) -> None:
+    """Report clipping after validation and before changing the active model."""
+    for clip in clips:
+        warn(InputRangeWarning(clip), stacklevel=3)
+
+
+class PreparedInputUpdates(NamedTuple):
+    """The validated input changes, with no mutations applied yet."""
+
+    fuel: tuple | None
+    fuel_mask: np.ndarray | None
+    refresh_overrides: bool
+    raw: dict
+    values: dict
+    range_clips: tuple[InputRangeClip, ...]
 
 
 class PreparedInputs(NamedTuple):
     """Everything ``initialize`` needs from the raw arguments (shared by every backend).
 
-    ``verified`` already carries the fuel mask; ``raw`` holds the same inputs as the user gave them (before the fuel
-    mask), so a later change of the fuel grid can mask and unmask the right cells.
+    ``verified`` holds computation-ready values. ``raw`` keeps the inputs after
+    range validation and before the fuel mask and computational conventions.
     """
     verified: VerifiedInputs
     return_array: bool
     ref_array: MaskedArray
     ref_int_array: MaskedArray
     raw: dict
+    range_policy: RangePolicy
+    range_clips: tuple[InputRangeClip, ...]

@@ -90,6 +90,8 @@ support or untested dependency combinations. Free-threaded Python is unsupported
   or modified Lawson tables.
 - **Rust namespaces.** Import FBP through `cffdrs_fire::cffbps` and FWI through
   `cffdrs_fire::cffwis`. The earlier crate-root FBP module paths remain available.
+- **FBP input validation.** The CPU backends reject out-of-range inputs by
+  default. Use `out_of_range='clip'` to opt into clipping with diagnostics.
 
 ## Fire Behavior Prediction (`cffdrs.cffbps`)
 
@@ -208,6 +210,30 @@ for memory retention and supported update routes.
 Every difference between the two backends that is known today is tracked in
 [docs/BACKEND_DIFFERENCES.md](https://github.com/gagreene/cffdrs/blob/master/docs/BACKEND_DIFFERENCES.md); `tools/compare_backends.py`
 re-checks them.
+
+### FBP input ranges
+
+The Python and Rust CPU backends raise `cffdrs.cffbps.InputRangeError`, a
+`ValueError` subclass, when a caller supplies an out-of-range value at
+initialization or through a checked input update. The error gives the input
+name, valid bounds, invalid cell count, and up to five original cell coordinates
+and values. Values such as `-9999` can indicate an undeclared raster nodata value.
+Mask nodata cells or represent them with NaN before passing the grid to FBP.
+
+| Inputs | Inclusive range | Absolute rounding tolerance |
+|---|---|---|
+| `ffmc` | 0–101 | 1e-5 |
+| `pc`, `pdf`, `gcf` (%) | 0–100 | 1e-5 |
+| `wd`, `aspect` (°) | 0–360 | 5e-5° |
+| `lat`, `long` (°) | −90–90 and −180–180, respectively | 5e-5° |
+| `bui`, `ws`, `slope`, `gfl` | At least zero | 1e-6 |
+
+Exactly `aspect=-1` marks flat terrain. The solver uses zero effective slope,
+so the combined wind speed equals the original wind speed. Small roundoff
+outside a bound snaps to the bound. For larger finite deviations, opt in with
+`FBP.initialize(..., out_of_range='clip')` to receive an `InputRangeWarning`
+per clipped field. Infinities raise in either mode. Use whole-field assignment
+or `setParams` for checked edits. Direct NumPy slice writes bypass those checks.
 
 ### Scalar example
 

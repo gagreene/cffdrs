@@ -84,8 +84,8 @@ use super::field::Field;
 use super::foliar_moisture::calc_fme;
 use super::fuel::FuelType;
 use super::grid::{
-    fill_chunks, python_non_modeled, resolve_dj, run_grid_fields, without_constant_request,
-    GridError, GridInput, NonModeled, OwnedPerCell, PerCell,
+    fill_chunks, python_non_modeled, resolve_dj, without_constant_request, GridError, GridInput,
+    NonModeled, OwnedPerCell, PerCell,
 };
 use super::liveness::Liveness;
 use super::normalize::normalize_input;
@@ -97,6 +97,8 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum StageError {
+    /// An eligible input exceeds its range beyond rounding tolerance.
+    InputRange(super::input_range::InputRangeError),
     /// `stage` needs `field`, which was dropped after every planned stage
     /// that reads it had run.
     Freed {
@@ -127,6 +129,7 @@ pub enum StageError {
 impl fmt::Display for StageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            StageError::InputRange(err) => err.fmt(f),
             StageError::Freed { field, stage } => write!(
                 f,
                 "{} needs {}, which was freed after the last planned stage reading it ran; \
@@ -183,14 +186,14 @@ const INPUTS: [Field; 13] = [
     Field::Elevation,
     Field::Slope,
     Field::AspectIn,
-    Field::Pc,
-    Field::Pdf,
-    Field::Gfl,
-    Field::Gcf,
     Field::Ws,
     Field::WdIn,
     Field::Ffmc,
     Field::Bui,
+    Field::Pc,
+    Field::Pdf,
+    Field::Gfl,
+    Field::Gcf,
 ];
 
 /// The six outputs of `calcFMC`.
@@ -506,11 +509,15 @@ impl FbpGrid {
 
     /// Replace a stored input, normalised.
     fn set_input(&mut self, field: Field, values: &OwnedPerCell) {
-        self.slots[field.index()] = Slot::Input(values.map(|v| normalize_input(field, v)));
+        self.slots[field.index()] =
+            Slot::Input(normalized(field, values.as_per_cell(), &self.fuel));
     }
 
     /// The routes of [`FbpGrid::set`] and [`FbpGrid::set_const`].
     fn store(&mut self, field: Field, values: OwnedPerCell) -> Result<(), StageError> {
+        let values = super::input_range::check(field, values.as_per_cell(), &self.fuel)
+            .map_err(StageError::InputRange)?
+            .unwrap_or(values);
         match field {
             Field::FuelType | Field::D0Override | Field::DjOverride | Field::FmcOverride => {
                 return Err(StageError::NotSettable(field));
@@ -711,6 +718,9 @@ impl FbpGrid {
             ..*input
         };
         let (resolved, clipped) = input.validate()?;
+        let mut corrections = Vec::new();
+        let input = super::input_range::checked_grid(input, &mut corrections)
+            .map_err(GridError::InputRange)?;
         let mut slots = vec![Slot::Never; Field::COUNT];
         for (f, p) in [
             (Field::Lat, input.lat),
@@ -727,7 +737,7 @@ impl FbpGrid {
             (Field::Ffmc, input.ffmc),
             (Field::Bui, input.bui),
         ] {
-            slots[f.index()] = Slot::Input(normalized(f, p));
+            slots[f.index()] = Slot::Input(normalized(f, p, input.fuel_type));
         }
         let dj = match (input.dj, resolved) {
             (Some(supplied), Some(resolved)) => Some(DjOverride {
@@ -840,12 +850,15 @@ impl FbpGrid {
             .copied()
             .filter(|f| is_computed(*f))
             .collect();
-        let out = run_grid_fields(
-            &self.grid_input(),
+        let input = self.grid_input();
+        let resolved = input.validate()?;
+        let out = super::grid::run_checked_fields(
+            &input,
             &fields,
             threads,
             NonModeled::PythonCompat,
-        )?;
+            resolved,
+        );
         for f in Field::ALL {
             if is_computed(f) {
                 self.slots[f.index()] = Slot::Freed;
@@ -950,6 +963,24 @@ impl FbpGrid {
                 expected: self.n,
                 found: codes.len(),
             });
+        }
+        let mut updates = Vec::new();
+        if self
+            .fuel
+            .iter()
+            .zip(codes)
+            .any(|(old, new)| !(1..=20).contains(old) && (1..=20).contains(new))
+        {
+            for &field in &INPUTS {
+                if let Some(values) = super::input_range::check(field, self.input(field), codes)
+                    .map_err(GridError::InputRange)?
+                {
+                    updates.push((field, values));
+                }
+            }
+        }
+        for (field, values) in updates {
+            self.set_input(field, &values);
         }
         self.fuel = codes.to_vec();
         // the Python values of non-modeled cells depend on the fuel
@@ -1061,12 +1092,31 @@ fn is_computed(field: Field) -> bool {
 }
 
 /// `p` copied and normalised as input `field`.
-fn normalized(field: Field, p: PerCell<'_>) -> OwnedPerCell {
-    match p {
-        PerCell::Const(v) => OwnedPerCell::Const(normalize_input(field, v)),
-        PerCell::Cells(values) => {
-            OwnedPerCell::Cells(values.iter().map(|&v| normalize_input(field, v)).collect())
+fn normalized(field: Field, p: PerCell<'_>, fuel: &[i32]) -> OwnedPerCell {
+    let rule = super::input_range::rule(field);
+    let normalize = |v| {
+        // Hidden values outside the range must survive for future fuel changes.
+        if rule.is_some_and(|r| !r.unchanged(v)) {
+            v
+        } else {
+            normalize_input(field, v)
         }
+    };
+    match p {
+        PerCell::Const(v) => OwnedPerCell::Const(normalize(v)),
+        PerCell::Cells(values) => OwnedPerCell::Cells(
+            values
+                .iter()
+                .zip(fuel)
+                .map(|(&v, code)| {
+                    if (1..=20).contains(code) {
+                        normalize_input(field, v)
+                    } else {
+                        normalize(v)
+                    }
+                })
+                .collect(),
+        ),
     }
 }
 

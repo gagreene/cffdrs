@@ -362,8 +362,7 @@ impl FbpResult {
 /// # Panics
 ///
 /// Never panics, for any input including NaN, infinities and out-of-range
-/// values. It returns no `Result` because there is no error path: bad data
-/// surfaces as NaN.
+/// values. Use [`try_run`] to reject out-of-range weather, terrain and fuel inputs.
 ///
 /// # Examples
 ///
@@ -434,7 +433,13 @@ pub(crate) fn run_fused(input: &FbpInput) -> FbpResult {
 
     // --- invert_wind_aspect
     let (wd, aspect) = invert_wind_aspect(n.wd, n.aspect);
-    let n = Normalized { aspect, wd, ..n };
+    let slope = super::normalize::effective_slope(n.slope, n.aspect);
+    let n = Normalized {
+        slope,
+        aspect,
+        wd,
+        ..n
+    };
     let (ws, ffmc, bui, pc, pdf) = (n.ws, n.ffmc, n.bui, n.pc, n.pdf);
 
     // --- calc_sf
@@ -622,6 +627,35 @@ pub(crate) fn run_stages(input: &FbpInput) -> FbpResult {
 #[cfg(test)]
 #[path = "../../tests/common/cases.rs"]
 mod cases;
+
+/// Run the scalar solver after checking caller-supplied FBP ranges.
+///
+/// # Errors
+///
+/// Returns the first field with invalid values in an eligible cell.
+pub fn try_run(input: &FbpInput) -> Result<FbpResult, super::input_range::InputRangeError> {
+    use super::{field::Field, grid::PerCell, input_range::check};
+    let mut input = input.clone();
+    for (field, value) in [
+        (Field::Lat, &mut input.lat),
+        (Field::Long, &mut input.long),
+        (Field::Slope, &mut input.slope_pct),
+        (Field::AspectIn, &mut input.aspect_deg),
+        (Field::Ws, &mut input.ws),
+        (Field::WdIn, &mut input.wd),
+        (Field::Ffmc, &mut input.ffmc),
+        (Field::Bui, &mut input.bui),
+        (Field::Pc, &mut input.pc),
+        (Field::Pdf, &mut input.pdf),
+        (Field::Gfl, &mut input.gfl),
+        (Field::Gcf, &mut input.gcf),
+    ] {
+        if let Some(adjusted) = check(field, PerCell::Const(*value), &[input.fuel_type])? {
+            *value = adjusted.at(0);
+        }
+    }
+    Ok(run(&input))
+}
 
 #[cfg(test)]
 mod tests {

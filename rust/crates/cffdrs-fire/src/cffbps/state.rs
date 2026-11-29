@@ -71,7 +71,7 @@ impl CellState {
             }
         };
         Normalized {
-            slope: g(Field::Slope),
+            slope: super::normalize::effective_slope(g(Field::Slope), self.get(Field::AspectIn)),
             aspect: g(Field::Aspect),
             ws: g(Field::Ws),
             wd: g(Field::Wd),
@@ -100,7 +100,10 @@ impl CellState {
                 self.set(F::Aspect, aspect);
             }
             Stage::CalcSf => {
-                let sf = calc_sf(self.get(F::Slope));
+                let sf = calc_sf(super::normalize::effective_slope(
+                    self.get(F::Slope),
+                    self.get(F::AspectIn),
+                ));
                 self.set(F::Sf, sf);
             }
             Stage::CalcIsz => {
