@@ -84,6 +84,20 @@ def test_float32_nodata_hints_survive_serialization():
     assert 'nodata' in str(error).lower()
 
 
+# ---- dtypes ----
+@pytest.mark.parametrize('field', ['aspect', 'bui', 'ffmc', 'gfl', 'pc', 'pdf', 'ws'])
+@pytest.mark.parametrize('dtype', [np.float32, np.uint8])
+def test_normalized_fields_keep_previous_promotion_and_mask(field, dtype):
+    from cffdrs.cffbps.common.inputs import normalize_model_input
+
+    values = np.ma.array([12, 25], dtype=dtype, mask=[False, True])
+    expected = np.ma.where(values < 0, 270 if field == 'aspect' else 0, values)
+    result = normalize_model_input(field, values)
+    assert result.dtype == expected.dtype
+    np.testing.assert_array_equal(result.mask, expected.mask)
+    np.testing.assert_array_equal(result.compressed(), expected.compressed())
+
+
 # ---- flat aspect ----
 def test_exact_flat_aspect_flag_survives_range_validation():
     from cffdrs.cffbps.common.input_ranges import validate_input_range

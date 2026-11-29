@@ -297,6 +297,11 @@ def normalize_model_input(name: str, value):
         return np.absolute(value)
     if name == 'gcf':
         return mask.where(value == 0, 0.1, value)
+    if name in NORMALISED_INPUTS and name != 'slope':
+        # The former masked where operations promoted against a default
+        # integer. Preserve NumPy's scalar promotion for that operand.
+        alternate = np.asarray(270 if name == 'aspect' else 0)
+        return value.astype(np.result_type(np.asarray(value), alternate), copy=False)
     return value
 
 
@@ -426,8 +431,10 @@ def validate_wx_date(wx_date) -> int:
     """Require ``wx_date`` to be an int formatted YYYYMMDD and return it."""
     if not isinstance(wx_date, int):
         raise TypeError('wx_date must be int data type')
+    date_string = str(wx_date)
+    if len(date_string) != 8 or not date_string.isdigit():
+        raise ValueError('wx_date must be formatted as: YYYYMMDD')
     try:
-        date_string = str(wx_date)
         dt.fromisoformat(f'{date_string[:4]}-{date_string[4:6]}-{date_string[6:]}')
     except ValueError:
         raise ValueError('wx_date must be formatted as: YYYYMMDD') from None
