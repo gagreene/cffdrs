@@ -373,6 +373,38 @@ class FBP:
             return value
         return inputs.apply_fuel_mask(value, inputs.fuel_mask_of(self.fuel_type))
 
+    def _preserve_grass_edits(self, updates):
+        """Capture writes to the effective grass arrays while keeping other defaults."""
+        raw = self._raw.copy()
+        expected = self._resolved_grass(raw) if self._wheat_cells is not None else {}
+        for name in ('gfl', 'gcf'):
+            key = f'{name}_edits'
+            if name in updates:
+                raw.pop(key, None)
+            elif name in expected:
+                current = mask.asarray(getattr(self, name), dtype=float).filled(np.nan)
+                previous = mask.asarray(expected[name], dtype=float).filled(np.nan)
+                changed = (current != previous) & ~(np.isnan(current) & np.isnan(previous))
+                if changed.any():
+                    # A mask marks unedited cells, while a NaN payload marks an explicit missing edit.
+                    raw[key] = mask.where(changed, current, raw.get(key, mask.masked))
+        return raw
+
+    def _resolved_grass(self, raw):
+        values = {}
+        for name in ('gfl', 'gcf'):
+            legacy = inputs.normalize_model_input(name, raw[name])
+            edits = raw.get(f'{name}_edits')
+            if edits is not None:
+                replacement = inputs.normalize_model_input(name, mask.masked_invalid(edits.data))
+                legacy = mask.where(mask.getmaskarray(edits), legacy, replacement)
+            values[name] = legacy
+        if self._wheat_cells is not None:
+            load, curing, _ = inputs.wheat_load_curing(self.fuel_type, raw, self.ref_array.shape)
+            for name, value in (('gfl', load), ('gcf', curing)):
+                values[name] = mask.where(self._wheat_cells, value, values[name])
+        return values
+
     def _set_prepared_override(self, name, raw, supplied):
         self._raw[name] = raw
         if name == 'd0':
@@ -386,28 +418,23 @@ class FBP:
     def _sync_wheat_grass(self, names):
         if not names:
             return
-        if self._wheat_cells is None:
-            for name in names:
-                setattr(self, '_' + name, inputs.normalize_model_input(name, self._raw[name]))
-            return
-        load, curing, _ = inputs.wheat_load_curing(self.fuel_type, self._raw, self.ref_array.shape)
-        for name, values in (('gfl', load), ('gcf', curing)):
+        for name, values in self._resolved_grass(self._raw).items():
             if name in names:
-                legacy = inputs.normalize_model_input(name, self._raw[name])
-                setattr(self, '_' + name, mask.where(self._wheat_cells, values, legacy))
+                setattr(self, '_' + name, values)
 
     def _update_inputs(self, updates, overrides=None, *, head_injection=None):
         """Preflight inputs and overrides together, then return the supplied overrides for their setters."""
         overrides = {} if overrides is None else overrides
+        raw = self._preserve_grass_edits(updates)
         shape = self.ref_array.shape if self.return_array else ()
         prepared = inputs.prepare_input_updates(
-            updates, self._raw, self.fuel_type, shape=shape,
+            updates, raw, self.fuel_type, shape=shape,
             range_policy=getattr(self, '_range_policy', 'error'), convert_fuel_type_codes=self.convert_fuel_type_codes)
         prepared_overrides = inputs.prepare_override_updates(
             overrides, self._raw, prepared.fuel_mask, refresh=prepared.refresh_overrides)
         inputs.warn_input_range_clips(prepared.range_clips)
         next_fuel = self.fuel_type if prepared.fuel is None else prepared.fuel[0]
-        next_raw = self._raw | prepared.raw
+        next_raw = raw | prepared.raw
         had_wheat = self._wheat_cells is not None
         has_wheat = had_wheat if prepared.fuel is None else inputs.wheat_selection(next_fuel).any()
         if has_wheat and head_injection is not None:
@@ -418,7 +445,7 @@ class FBP:
             object.__setattr__(self, 'fuel_type', fuel)
             cells = inputs.wheat_selection(fuel)
             self._wheat_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
-        self._raw.update(prepared.raw)
+        self._raw = next_raw
         self._wheat_warned = set(inputs.WHEAT_CHECKS)
         for name, value in prepared.values.items():
             if (had_wheat or has_wheat) and name in ('gfl', 'gcf'):

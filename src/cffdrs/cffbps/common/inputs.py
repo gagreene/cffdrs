@@ -392,7 +392,10 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
     unmasked = False
     if 'fuel_type' in updates:
         fuel = prepare_fuel_type(updates['fuel_type'], convert_fuel_type_codes)
-        shape_bound = fixed_shape or wheat_selection(current_fuel).any() or wheat_selection(fuel[0]).any()
+    next_fuel = current_fuel if fuel is None else fuel[0]
+    wheat_transition = wheat_selection(current_fuel).any() or wheat_selection(next_fuel).any()
+    shape_bound = fixed_shape or wheat_transition
+    if fuel is not None:
         if shape_bound and fuel[0].shape != shape and fuel[0].size != 1:
             raise ValueError(f'fuel_type shape {fuel[0].shape} != grid shape {shape}')
         prospective_mask = fuel_mask_of(fuel[0])
@@ -426,7 +429,7 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
                 value = value.reshape(1)
         elif value is not None and (name in updates or unmasked):
             source = value
-            value, clip = _fit_update_range(name, source, shape, fuel_mask, range_policy, fixed_shape)
+            value, clip = _fit_update_range(name, source, shape, fuel_mask, range_policy, shape_bound)
             if name in updates and (fixed_shape or name in _COPIED_MODEL_INPUTS):
                 if np.shares_memory(value.data, source.data):
                     value = value.copy()
@@ -437,8 +440,7 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
         values[name] = apply_fuel_mask(normalized, fuel_mask) if name in FUEL_MASKED_NAMES else normalized
 
     adjusted.update(_wheat_presence(updates))
-    next_fuel = current_fuel if fuel is None else fuel[0]
-    if wheat_selection(current_fuel).any() or wheat_selection(next_fuel).any():
+    if wheat_transition:
         validate_wheat_context(next_fuel, raw | adjusted, shape)
     return PreparedInputUpdates(fuel, fuel_mask, refresh, adjusted, values, tuple(clips))
 
@@ -475,6 +477,10 @@ def prepare_inputs(*, fuel_type, wx_date, lat, long, elevation, slope, aspect, w
         aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf, gfl=gfl, gcf=gcf,
         d0=d0, dj=dj, fmc=fmc, out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes,
         shape=shape, range_policy=range_policy, copy_inputs=copy_inputs)
+    if ref_array.ndim == 0 and wheat_selection(verified.fuel_type).any():
+        return_array = False
+        ref_array = ref_array.reshape(1)
+        ref_int_array = ref_int_array.reshape(1)
     raw = {name: getattr(verified, name) for name in (*MODEL_INPUTS, 'd0', 'dj', 'fmc')}
     normalized = {name: normalize_model_input(name, value) for name, value in raw.items()}
     raw.update({name: _coerce_wheat_weather(name, value) for name, value in weather.items()})
@@ -631,6 +637,9 @@ def wheat_load_curing(fuel, raw, shape, *, grass=None):
         load = np.full(shape, np.nan)
     else:
         load = np.broadcast_to(mask.asarray(load, dtype=float).filled(np.nan), shape)
+    edits = raw.get('gfl_edits')
+    if edits is not None:
+        load = np.where(mask.getmaskarray(edits), load, edits.data)
     missing_load = np.isnan(load) & np.isfinite(defaults)
     effective_load = np.minimum(np.where(missing_load, defaults, load), 100.)
     curing = raw.get('gcf')
@@ -638,6 +647,9 @@ def wheat_load_curing(fuel, raw, shape, *, grass=None):
         curing = 100.
     elif curing is None or raw.get('gcf_scalar_nan'):
         curing = np.nan
+    edits = raw.get('gcf_edits')
+    if edits is not None:
+        curing = mask.where(mask.getmaskarray(edits), curing, mask.masked_invalid(edits.data))
     if grass is not None:
         load = np.broadcast_to(mask.asarray(grass[0], dtype=float).filled(np.nan), shape)
         live_missing = np.isnan(load) & np.isfinite(defaults)

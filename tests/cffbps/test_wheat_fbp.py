@@ -127,6 +127,17 @@ def test_python_inplace_wheat_grass_inputs_affect_next_run():
 
 
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_grass_edits_survive_fuel_update_and_preserve_unedited_defaults():
+    model = _build('python', fuel_type=np.array([30, 31, 31]), cheney_mf_override=8.)
+    model.gfl[0] = 0.
+    model.gcf[1] = 60.
+    model.fuel_type = np.array([30, 32, 32])
+    np.testing.assert_allclose(model.gfl, [0., .32, .32])
+    np.testing.assert_allclose(model.gcf, [100., 60., 100.])
+    assert model.runFBP()[2][0] == 0.
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
 def test_python_inplace_moisture_edit_checks_weather_fallback():
     model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=np.array([8., 8.]))
     model.cheney_mf_override[0] = np.nan
@@ -154,6 +165,25 @@ def test_replacement_fuel_shape_is_checked_before_a_wheat_transition(backend):
         model.setParams({'fuel_type': np.array([14, 2, 14]), 'ffmc': 90., 'bui': 80.})
     for actual, expected in zip(model.runFBP(), before, strict=True):
         np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+def test_wheat_transition_rejects_an_incompatible_companion_wind_grid(backend):
+    model = _build(backend, fuel_type=np.array([14, 14]), ffmc=90., bui=80.,
+                   out_request=['fuel_type', 'hros'])
+    before = model.runFBP()
+    with pytest.raises(ValueError, match='shape'):
+        model.setParams({'fuel_type': np.array([30, 31]), 'cheney_mf_override': 8., 'ws': np.ones((3, 2))})
+    for actual, expected in zip(model.runFBP(), before, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+def test_zero_dimensional_wheat_fuel_matches_scalar(backend):
+    options = dict(cheney_mf_override=8., gfl=.4)
+    scalar = _build(backend, fuel_type=30, **options).runFBP()
+    array = _build(backend, fuel_type=np.array(30), **options).runFBP()
+    np.testing.assert_allclose(array, scalar)
 
 
 @pytest.mark.parametrize('backend', ('python', 'rust'))
