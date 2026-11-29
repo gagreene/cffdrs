@@ -140,10 +140,21 @@ class FBP:
         self._scalar_masks = (None if self.return_array else
                               ScalarMasks(self._inputs, self._fuel, self._overrides))
 
+    def _scalar_flat_slope(self):
+        slope = self._inputs['slope']
+        return not np.ma.is_masked(slope) and slope.item() == 0
+
     def _stage(self, name):
         self._require()
         if self._accel_fused:
             self._grid.run_stage(name)  # raises the native AfterFused error
+        masks = self._scalar_masks
+        # Read the current slope factor before running the stage, which can
+        # free it. A staged caller can set it independently of the slope.
+        flat_wind = (
+            name == 'calcISI_RSI_BE' and masks is not None and masks.fields['aspect']
+            and self._scalar_flat_slope() and self._grid.get('sf').item() == 1.0
+        )
         if name == 'calcAccelParam' and np.ma.getmaskarray(self._fuel).any():
             codes = np.broadcast_to(self._fuel.data, self._grid.shape or (1,))
             # Python computes closed acceleration only for valid models present
@@ -155,8 +166,8 @@ class FBP:
             self._grid.run_acceleration_for_fuel(codes)
         else:
             self._grid.run_stage(name)
-        if self._scalar_masks is not None:
-            self._scalar_masks.stage(name, self._fuel, _percentile(self.percentile_growth))
+        if masks is not None:
+            masks.stage(name, self._fuel, _percentile(self.percentile_growth), flat_wind=flat_wind)
         for field in _STAGE_WRITES[name]:
             self._injected.pop(field, None)
         if name == 'calcAccelParam':
@@ -303,8 +314,11 @@ class FBP:
         self.reset()
         self._grid.run()
         if self._scalar_masks is not None:
+            flat_wind = self._scalar_flat_slope()
             for stage in _STAGE_WRITES:
-                self._scalar_masks.stage(stage, self._fuel, _percentile(self.percentile_growth))
+                self._scalar_masks.stage(
+                    stage, self._fuel, _percentile(self.percentile_growth), flat_wind=flat_wind,
+                )
         self._fmc_done = self._sfc_done = self._accel_done = True
         self._accel_fused = True
         self._accel_fuel = self._fuel

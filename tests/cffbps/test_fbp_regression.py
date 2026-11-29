@@ -106,7 +106,7 @@ def test_scalar_matches_published_wotton2009(backend_fbp):
 
     ``raz`` is compared as a circular azimuth (0 == 360). One case is exempt for raz:
     id 17 has no wind AND no slope, so the spread azimuth is mathematically undefined
-    (code yields 360, published 180 — a documented degenerate case). Magnitudes near
+    (code yields 0, published 180 — a documented degenerate case). Magnitudes near
     zero use an absolute tolerance rather than relative.
 
     Published C6 fire type, CFB, and HFI use the historical SROS-derived CFB. The

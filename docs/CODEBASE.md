@@ -295,7 +295,7 @@ The fixed per-fuel tables are read in addition to the listed per-cell inputs.
 | `calcSF` | slope | sf |
 | `calcISZ` | ffmc | m, fF, isz |
 | `calcFMC` | lat, long, elevation, d0_override, dj_override, fmc_override | latn, d0, dj, nd, fmc, fme |
-| `calcISI_RSI_BE` | fuel_type, gcf, isz, sf, pc, pdf, bui, fF, wd, aspect, ws | a, b, c, q, bui0, be_max, rsz, rsf, isf, rsi, brsi, be, wse1, wse2, wse, wsx, wsy, wsv, raz, fW, bfw, isi, bisi |
+| `calcISI_RSI_BE` | fuel_type, gcf, isz, sf, slope, pc, pdf, bui, fF, wd, aspect, ws | a, b, c, q, bui0, be_max, rsz, rsf, isf, rsi, brsi, be, wse1, wse2, wse, wsx, wsy, wsv, raz, fW, bfw, isi, bisi |
 | `calcROS` | rsi, brsi, be, bui, sros, fuel_type | hros, bros, sros, hros_growth_nan |
 | `calcSFC` | fuel_type, ffmc, bui, pc, gfl | ffc, wfc, sfc |
 | `getCBH_CFL` | fuel_type, cbh, cfl | cbh, cfl |
@@ -314,6 +314,9 @@ The fixed per-fuel tables are read in addition to the listed per-cell inputs.
 | `calcTFC` | hros, ffc, wfc, sfc, cfc | ffc, wfc, sfc, cfc, tfc |
 | `calcHFI` | hros, tfc | hfi |
 | `calcFireIntensityClass` | hfi | fi_class |
+
+With valid modeled inputs at zero slope, `isf` equals `isz`, `wse` is exactly
+zero, and `wsv` equals the input wind speed. Aspect may be missing on flat ground.
 
 
 ## Python reference assumptions and gotchas

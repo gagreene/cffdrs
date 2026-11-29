@@ -139,7 +139,16 @@ impl CellState {
             }
             Stage::CalcIsiRsiBe => {
                 let params = ft.ros_params();
-                let n = self.normalized(&[F::Aspect, F::Ws, F::Wd, F::Bui, F::Pc, F::Pdf, F::Gcf]);
+                let n = self.normalized(&[
+                    F::Slope,
+                    F::Aspect,
+                    F::Ws,
+                    F::Wd,
+                    F::Bui,
+                    F::Pc,
+                    F::Pdf,
+                    F::Gcf,
+                ]);
                 let SpreadIndices {
                     rsz,
                     rsf,
