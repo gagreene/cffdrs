@@ -134,6 +134,35 @@ class FBP:
             value = inputs.apply_fuel_mask(value, fuel_mask)
         return self._boundary(value, shape)
 
+    def _prepare_dj_warnings(self, updates, prepared_overrides):
+        """Replay the batch's DJ/date warning points without publishing deduplication state."""
+        current = self._overrides['dj']
+        prospective = prepared_overrides.get('dj')
+        if current is None and (prospective is None or prospective[1] is None):
+            return None
+        supplied = current
+        if prospective is not None and 'dj' not in updates:
+            supplied = prospective[1]
+        wx_date = self.wx_date
+        current_year = wx_date // 10000
+        warned = self._dj_warned.copy()
+        checked = set()
+        for name, value in updates.items():
+            if name == 'dj':
+                supplied = prepared_overrides['dj'][1]
+            elif name == 'wx_date':
+                wx_date = value
+            elif name not in ('d0', 'fmc'):
+                continue
+            year = wx_date // 10000
+            state = (id(supplied), year)
+            if supplied is None or state in checked:
+                continue
+            checked.add(state)
+            if supplied is not current or year != current_year or self._grid.dj_override_clipped:
+                resolve_dj_override(supplied, wx_date, warned)
+        return warned
+
     def _prepare_injection(self, name, value):
         self._require()
         supplied = inputs.coerce_input(name, value).copy()
@@ -166,7 +195,11 @@ class FBP:
         if self._scalar_masks is not None:
             self._scalar_masks.set(name, supplied)
         self._fmc_done = False
-        self._warn_dj()
+
+    def _set_prepared_wx_date(self, value):
+        self._grid.set_param('wx_date', value)
+        object.__setattr__(self, 'wx_date', value)
+        self._fmc_done = False
 
     def _stage(self, name):
         self._require()
@@ -198,7 +231,7 @@ class FBP:
         elif name == 'calcSFC':
             self._sfc_done = True
 
-    def _update_inputs(self, updates, overrides=None):
+    def _update_inputs(self, updates, overrides=None, *, warning_updates=None):
         self._require()
         overrides = {} if overrides is None else overrides
         shape = self._grid.shape
@@ -214,6 +247,8 @@ class FBP:
         prepared_overrides = {name: (raw, supplied, self._boundary(supplied, shape))
                               for name, (raw, supplied) in masked_overrides.items()}
         inputs.warn_input_range_clips(prepared.range_clips)
+        warned = (self._prepare_dj_warnings(warning_updates, prepared_overrides)
+                  if warning_updates is not None else None)
         if fuel is not None:
             self._grid.set_fuel(native_fuel)
             self._fuel = fuel.copy()
@@ -233,7 +268,7 @@ class FBP:
             if self._scalar_masks is not None:
                 self._scalar_masks.set(name, value)
             self._fmc_done = False
-        return prepared_overrides
+        return prepared_overrides, warned
 
     def _warn_dj(self):
         supplied = self._overrides['dj']
@@ -416,16 +451,16 @@ class FBP:
         raw = coerce_override(name, values)
         supplied = inputs.apply_fuel_mask(raw, inputs.fuel_mask_of(self._fuel))
         self._set_prepared_override(name, raw, supplied, self._boundary(supplied, self._grid.shape))
+        self._warn_dj()
 
     def set_param(self, name, value):
         self._require()
         if name == 'wx_date':
-            value = inputs.validate_wx_date(value)
-        self._grid.set_param(name, _percentile(value) if name == 'percentile_growth' else value)
-        object.__setattr__(self, name, value)
-        if name == 'wx_date':
-            self._fmc_done = False
+            self._set_prepared_wx_date(inputs.validate_wx_date(value))
             self._warn_dj()
+        else:
+            self._grid.set_param(name, _percentile(value) if name == 'percentile_growth' else value)
+            object.__setattr__(self, name, value)
 
     def setParams(self, set_dict):
         overrides = inputs.verify_parameter_updates(set_dict)
@@ -439,7 +474,15 @@ class FBP:
         if 'percentile_growth' in set_dict:
             self._require()
             native_percentile = _prepare_percentile(set_dict['percentile_growth'])
-        prepared_overrides = self._update_inputs(input_updates, overrides) if input_updates or overrides else {}
+        warning_updates = set_dict if overrides or 'wx_date' in set_dict else None
+        warned = None
+        if input_updates or overrides:
+            prepared_overrides, warned = self._update_inputs(input_updates, overrides, warning_updates=warning_updates)
+        else:
+            prepared_overrides = {}
+            if warning_updates is not None:
+                self._require()
+                warned = self._prepare_dj_warnings(warning_updates, prepared_overrides)
         # An explicit fme goes last so it wins over the one derived from a supplied fmc in this call.
         for name, value in sorted(set_dict.items(), key=lambda item: item[0] == 'fme'):
             if name in overrides:
@@ -447,10 +490,12 @@ class FBP:
             elif name in injections:
                 self._set_prepared_injection(*injections[name])
             elif name == 'wx_date':
-                self.set_param(name, value)
+                self._set_prepared_wx_date(value)
             elif name == 'percentile_growth':
                 self._grid.set_param(name, native_percentile)
                 object.__setattr__(self, name, value)
+        if warned is not None:
+            self._dj_warned = warned
 
 
 for _name in (
@@ -459,5 +504,3 @@ for _name in (
         'calcRosPercentileGrowth calcCFB calcAccelParam calcFireType calcCFC calcTFC '
         'calcHFI calcFireIntensityClass').split():
     setattr(FBP, _name, _stage_method(_name))
-
-

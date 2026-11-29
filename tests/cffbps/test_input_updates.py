@@ -235,6 +235,77 @@ def test_python_flat_grid_preserves_slope_and_missing_aspect_masks():
 
 # ---- foliar moisture ----
 @pytest.mark.parametrize('route', ['setParams', 'calcFMC'])
+def test_rust_dj_warning_as_error_keeps_named_updates_unapplied(make, route):
+    model = make(fuel_type=np.array([2, 2]), ws=10.0)
+    if not hasattr(model, 'set'):
+        pytest.skip('Python reports DJ clipping when it calculates foliar moisture')
+    before_lat = model.lat.copy()
+
+    for _ in range(2):
+        with warnings.catch_warnings(), pytest.raises(UserWarning, match='dj override'):
+            warnings.simplefilter('error', UserWarning)
+            if route == 'setParams':
+                model.setParams({'dj': 400, 'ws': 33.0})
+            else:
+                model.calcFMC(dj=400, lat=45.0)
+
+        np.testing.assert_array_equal(model.getParams(['ws'])[0], [10.0, 10.0])
+        np.testing.assert_array_equal(model.getParams(['dj'])[0], [np.nan, np.nan])
+        np.testing.assert_array_equal(model.lat, before_lat)
+
+    with pytest.warns(UserWarning, match='dj override') as caught:
+        model.setParams({'dj': 400, 'ws': 33.0})
+    assert len(caught) == 1
+    with warnings.catch_warnings(record=True) as repeated:
+        warnings.simplefilter('always')
+        model.setParams({'dj': 400, 'ws': 33.0})
+    assert not repeated
+
+
+@pytest.mark.parametrize('date_first', [False, True])
+def test_rust_dj_warning_follows_batch_date_order(make, date_first):
+    model = make(out_request=['dj'])
+    if not hasattr(model, 'set'):
+        pytest.skip('Python reports DJ clipping when it calculates foliar moisture')
+    updates = dict(wx_date=20240615, dj=366) if date_first else dict(dj=366, wx_date=20240615)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        model.setParams(updates)
+    messages = [str(item.message) for item in caught]
+    expected = [] if date_first else ['dj override: 1 value(s) outside 1..365 (year 2023) were clipped']
+    assert messages == expected
+    model.calcFMC()
+    assert model.getParams(['dj']) == [366]
+
+
+def test_rust_dj_warning_uses_the_prospective_fuel_mask(make):
+    model = make(fuel_type=np.array([2, 0]), ws=10.0, dj=np.array([170, 400]))
+    if not hasattr(model, 'set'):
+        pytest.skip('Python reports DJ clipping when it calculates foliar moisture')
+
+    with warnings.catch_warnings(), pytest.raises(UserWarning, match='dj override: 1 value'):
+        warnings.simplefilter('error', UserWarning)
+        model.setParams({'fuel_type': np.array([2, 2]), 'd0': 160, 'ws': 33.0})
+
+    np.testing.assert_array_equal(model.getParams(['fuel_type'])[0], [2, 0])
+    np.testing.assert_array_equal(model.getParams(['dj'])[0], [170.0, np.nan])
+
+
+def test_rust_invalid_injection_shape_cancels_dj_warning(make):
+    model = make(fuel_type=np.array([2, 2]), ws=10.0)
+    if not hasattr(model, 'set'):
+        pytest.skip('Python accepts this injection shape')
+
+    with warnings.catch_warnings(record=True) as caught, pytest.raises(ValueError, match='input shape'):
+        warnings.simplefilter('always')
+        model.setParams({'dj': 400, 'ws': 33.0, 'hros': np.ones(3)})
+
+    assert not caught
+    np.testing.assert_array_equal(model.getParams(['ws'])[0], [10.0, 10.0])
+    np.testing.assert_array_equal(model.getParams(['dj'])[0], [np.nan, np.nan])
+
+
+@pytest.mark.parametrize('route', ['setParams', 'calcFMC'])
 @pytest.mark.parametrize('name', ['d0', 'dj', 'fmc'])
 def test_invalid_override_shape_leaves_range_updates_unapplied(make, route, name):
     model = make(fuel_type=np.array([2, 0]), out_of_range='clip')
@@ -281,7 +352,9 @@ def test_int8_longitude_minimum_matches_float_longitude(make, route):
 
 
 @pytest.mark.parametrize('route', ['setParams', 'calcFMC'])
-@pytest.mark.parametrize('invalid', [{'wx_date': 20230230}, {'dj': np.inf}, {'fmc': 'invalid'}])
+@pytest.mark.parametrize(
+    'invalid', [{'wx_date': 20230230}, {'wx_date': 20230615018}, {'dj': np.inf}, {'fmc': 'invalid'}],
+)
 def test_invalid_date_or_override_keeps_a_clipped_update_unapplied(make, route, invalid):
     model = make(out_of_range='clip', fmc=95.0)
     model.calcFMC()

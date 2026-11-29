@@ -431,8 +431,10 @@ def validate_wx_date(wx_date) -> int:
     """Require ``wx_date`` to be an int formatted YYYYMMDD and return it."""
     if not isinstance(wx_date, int):
         raise TypeError('wx_date must be int data type')
+    date_string = str(wx_date)
+    if len(date_string) != 8 or not date_string.isdigit():
+        raise ValueError('wx_date must be formatted as: YYYYMMDD')
     try:
-        date_string = str(wx_date)
         dt.fromisoformat(f'{date_string[:4]}-{date_string[4:6]}-{date_string[6:]}')
     except ValueError:
         raise ValueError('wx_date must be formatted as: YYYYMMDD') from None
