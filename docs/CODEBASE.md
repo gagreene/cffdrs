@@ -220,11 +220,11 @@ importing from here, and `cffwis`/`diurnal_ffmc_lawson` bypass it entirely.
 A Cargo workspace beside `src/`, with no root `Cargo.toml` (always pass
 `--manifest-path rust/Cargo.toml`):
 
-- `crates/cffdrs-fire` (0.5.0, MSRV 1.78, no runtime dependencies) exposes
+- `crates/cffdrs-fire` (0.6.1, MSRV 1.78, no runtime dependencies) exposes
   `cffbps` for FBP and `cffwis` for the ten scalar FWI functions.
   The FBP module contains the scalar, grid, and staged grid APIs. Earlier
   crate-root FBP module paths remain public re-exports.
-- `crates/cffdrs-py` (0.4.0) builds the `cffdrs._rust` extension. It exposes
+- `crates/cffdrs-py` (0.5.1) builds the `cffdrs._rust` extension. It exposes
   `run_fbp_grid` and `FbpGrid` to `cffbps/rust/core.py` and a versioned FWI
   namespace to `cffwis/rust/core.py`.
 
@@ -543,8 +543,8 @@ These old paths are historical migration references, not current imports:
 | Rust package `cffdrs-core`, module `cffdrs_core` | package `cffdrs-fire`, module `cffdrs_fire` |
 
 The former Python FBP paths in this table were removed in 0.2.0.
-The Python distribution `cffdrs-fire` is version 0.4.0, supplied by the `cffdrs-py` binding crate.
-The core API version is 0.5.0. The pure Rust crate is named
+The Python distribution `cffdrs-fire` is version 0.5.1, supplied by the `cffdrs-py` binding crate.
+The core API version is 0.6.1. The pure Rust crate is named
 `cffdrs-fire`, like the PyPI distribution (which is built from the `cffdrs-py` binding crate). Version 0.4.0 of the
 crate and 0.3.0 of the distribution are the breaking rename: the crate was `cffbps-rust` in the 0.2.0 release (and
 `cffdrs-core` before), it was first published to crates.io as 0.4.1 (`cargo add cffdrs-fire`), and the Python import and API are unchanged.
@@ -594,8 +594,8 @@ golden rows (C-6, wind speed 20, wind direction 135 and 270) when it adopts this
 
 ## Versions, delivery and branch routing
 
-Maturin reads distribution 0.4.0 from `rust/crates/cffdrs-py/Cargo.toml`; the
-independent Rust core is 0.5.0. Release tag validation continues to read the
+Maturin reads distribution 0.5.1 from `rust/crates/cffdrs-py/Cargo.toml`; the
+independent Rust core is 0.6.1. Release tag validation continues to read the
 binding version. A manual `release.yml` run publishes to TestPyPI and a `v*` tag publishes to
 PyPI, both through Trusted Publishing. CI runs the Rust checks (`fmt`, `clippy`, docs, `cargo test -p cffdrs-fire`,
 MSRV) and the Python job (pytest, which covers both CPU backends, ruff, mypy and the function-order check); nothing
