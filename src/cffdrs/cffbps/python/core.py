@@ -250,6 +250,12 @@ class FBP:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        if '_wheat_cells' not in state:
+            self._wheat_cells = None
+            self._wheat_warned = set()
+            self._raw = self._raw | dict.fromkeys(inputs.WHEAT_WEATHER)
+            for name in inputs.WHEAT_WEATHER:
+                setattr(self, '_' + name, None)
         if '_fuel_snapshot' not in state:
             self._fuel_snapshot = None if self.fuel_type is None else self.fuel_type.copy()
         if '_hidden_fuel_codes' not in state:
@@ -537,11 +543,22 @@ class FBP:
         next_fuel = self.fuel_type if prepared.fuel is None else prepared.fuel[0]
         next_raw = raw | prepared.raw
         had_wheat = self._wheat_cells is not None
-        has_wheat = had_wheat if prepared.fuel is None else inputs.wheat_selection(next_fuel).any()
+        next_cells = self._wheat_cells
+        if prepared.fuel is not None:
+            cells = inputs.wheat_selection(next_fuel)
+            next_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
+        has_wheat = next_cells is not None
         if has_wheat and head_injection is not None:
             np.broadcast_to(head_injection, self.ref_array.shape)
         inputs.warn_wheat_inputs(next_fuel, next_raw, self.ref_array.shape)
         if prepared.fuel is not None:
+            # The spread stages preserve their templates outside C6 and wheat.
+            old_selection = self._wheat_cells if had_wheat else False
+            new_selection = next_cells if has_wheat else False
+            changed = np.logical_xor(old_selection, new_selection)
+            spread = None
+            if changed.any():
+                spread = (mask.where(changed, 0., self.sros), mask.where(changed, 0., self.cros))
             fuel, self.ftypes = prepared.fuel
             if in_place_fuel:
                 # Keep the payload under temporary masks, including if a later edit is rejected.
@@ -552,8 +569,9 @@ class FBP:
                 object.__setattr__(self, 'fuel_type', fuel)
                 self._hidden_fuel_codes = None
             self._fuel_snapshot = fuel.copy()
-            cells = inputs.wheat_selection(fuel)
-            self._wheat_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
+            self._wheat_cells = next_cells
+            if spread is not None:
+                self.sros, self.cros = spread
         self._raw = next_raw
         self._wheat_warned = set(inputs.WHEAT_CHECKS)
         for name, value in prepared.values.items():
