@@ -375,15 +375,21 @@ fbp.calcISI_RSI_BE(); fbp.calcROS()
 hros = fbp.getParams(['hros'])[0]
 ```
 
-`initialize(..., d0=..., dj=..., fmc=...)` (or `set_override`, `setParams`, `calcFMC(...)`) override the
+In Python and Rust, `initialize(..., d0=..., dj=..., fmc=...)` (or `set_override`, `setParams`, `calcFMC(...)`) override the
 calculated foliar moisture quantities: a value you give is used by every later `runFBP` until you replace
 it, clear it with `None`, or call `initialize` again; anything you do not give is calculated. A given `fmc`
 also gives the matching foliar moisture effect (`fme`), and NaN or masked cells are missing values.
+If the other inputs each have one value, a multi-cell override supplied to
+`initialize` can define the raster shape. When multiple overrides define the
+grid, their rasters must have the same dimensions. Once the grid exists, an
+override can fill it by broadcasting to the grid shape.
 
 In an override **array**, a negative value (please use -1) asks for that cell to be calculated while the other cells
 take your values: `fmc=[95, -1, 110]` gives the cell 0 and 2 values and calculates cell 1 when `calcFMC` (or `runFBP`)
 runs. A negative scalar is the same as `None`. Until `calcFMC` runs, calculated cells of `fmc` and `fme` are NaN (nothing
 is calculated for you when you change a value: run the stages yourself). Other inputs are not given a calculate value.
+
+CuPy accepts `d0` and `dj` rasters at initialization and uses the supplied day values directly.
 
 **Missing data must be masked.** The package only knows masked cells (`np.ma` arrays) and NaN as missing; a nodata value
 such as -999 is an ordinary number. Mask it before `initialize`, for example `np.ma.masked_equal(arr, -999)` or

@@ -282,6 +282,7 @@ class FBP:
             self._range_policy = 'error'
         self._running_fbp = False
         if self.initialized:
+            self._restore_override_grid()
             self._restore_fuel_grid_shape()
 
     def _bind_templates(self) -> None:
@@ -459,7 +460,7 @@ class FBP:
         """Repair extra leading axes introduced by old one-cell fuel updates."""
         shape = self.ref_array.shape
         saved_fuel = self._fuel_snapshot
-        normalized = inputs.normalize_fuel_shape(saved_fuel, shape)
+        normalized = inputs.normalize_single_cell_shape(saved_fuel, shape)
         if saved_fuel.shape == normalized.shape:
             return
         inflated = {saved_fuel.shape, np.broadcast_shapes(saved_fuel.shape, shape)}
@@ -473,8 +474,19 @@ class FBP:
             value = self.__dict__.get(name)
             if isinstance(value, np.ndarray) and value.shape in inflated:
                 object.__setattr__(self, name, value.reshape(value.shape[-rank:]))
-        object.__setattr__(self, 'fuel_type', inputs.normalize_fuel_shape(self.fuel_type, shape))
+        object.__setattr__(self, 'fuel_type', inputs.normalize_single_cell_shape(self.fuel_type, shape))
         self._fuel_snapshot = normalized
+
+    def _restore_override_grid(self) -> None:
+        """Recover the grid of an old scalar-shaped model with a raster override."""
+        if self.return_array:
+            return
+        overrides = [self._raw.get(name) for name in ('d0', 'dj', 'fmc')]
+        if not any(isinstance(value, np.ndarray) and value.size != 1 for value in overrides):
+            return
+        self.return_array, self.ref_array, self.ref_int_array = inputs.check_array([], overrides=overrides)
+        if self._wheat_cells is not None:
+            self._wheat_cells = np.broadcast_to(self._wheat_cells, self.ref_array.shape)
 
     def _run_fbp_stages(self) -> list:
         # Check output requests values
@@ -1496,6 +1508,8 @@ class FBP:
         if name not in ('d0', 'dj', 'fmc'):
             raise ValueError("set_override name must be 'd0', 'dj' or 'fmc'")
         raw = coerce_override(name, values)
+        if getattr(self, 'initialized', False):
+            raw = inputs.fit_override_shape(name, raw, self.ref_array.shape if self.return_array else ())
         self._set_prepared_override(name, raw, self._fuel_masked(raw))
 
     def setParams(self, set_dict: dict) -> None:
@@ -1507,6 +1521,9 @@ class FBP:
         """
         set_dict = inputs.normalize_gc_updates(set_dict)
         overrides = inputs.verify_parameter_updates(set_dict)
+        if overrides and getattr(self, 'initialized', False):
+            shape = self.ref_array.shape if self.return_array else ()
+            overrides = {name: inputs.fit_override_shape(name, value, shape) for name, value in overrides.items()}
         input_updates = {name: value for name, value in set_dict.items()
                          if name in (*inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER, 'fuel_type')}
         prepared_values = {}

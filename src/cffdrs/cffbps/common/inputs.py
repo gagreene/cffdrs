@@ -159,6 +159,7 @@ def _verify_input_details(*,
                   copy_inputs=False) -> tuple[VerifiedInputs, tuple[InputRangeClip, ...]]:
     """Check caller values before applying computational conventions or the fuel mask."""
     fuel_type, ftypes = prepare_fuel_type(fuel_type, convert_fuel_type_codes)
+    fuel_type = normalize_single_cell_shape(fuel_type, shape)
     validate_wx_date(wx_date)
 
     # Display model coordinates even when either fuel or a numeric input is a scalar.
@@ -169,7 +170,7 @@ def _verify_input_details(*,
     adjusted = {}
     clips = []
     for name, value in zip(MODEL_INPUTS, supplied, strict=True):
-        coerced = _coerce(name, value, default=NORMALISED_INPUTS.get(name))
+        coerced = normalize_single_cell_shape(_coerce(name, value, default=NORMALISED_INPUTS.get(name)), shape)
         value, clip = validate_input_range(name, coerced, shape=shape, fuel_mask=fuel_mask,
                                            out_of_range=range_policy)
         if value is coerced and (copy_inputs or name in _COPIED_MODEL_INPUTS):
@@ -180,9 +181,9 @@ def _verify_input_details(*,
 
     # Verify d0 and dj (scalars, arrays or masked arrays; NaN and masked cells are missing; no range limit on
     # d0, dj is floored and clipped to the year at calculation time, see fmc_inputs)
-    d0 = coerce_override('d0', d0)
-    dj = coerce_override('dj', dj)
-    fmc = coerce_override('fmc', fmc)
+    d0 = fit_override_shape('d0', coerce_override('d0', d0), shape)
+    dj = fit_override_shape('dj', coerce_override('dj', dj), shape)
+    fmc = fit_override_shape('fmc', coerce_override('fmc', fmc), shape)
 
     # Verify out_request
     if not isinstance(out_request, (list, tuple, type(None))):
@@ -224,13 +225,16 @@ def apply_fuel_mask(value, fuel_mask):
     return mask.array(data, mask=missing | fuel_mask, copy=False)
 
 
-def check_array(input_list: list) -> tuple[bool, mask.MaskedArray, mask.MaskedArray]:
+def check_array(input_list: list, *, overrides=()) -> tuple[bool, mask.MaskedArray, mask.MaskedArray]:
     """Detect array inputs and build the float/int reference arrays.
 
-    :param input_list: raw inputs in fixed order, with fuel_type first
-        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gc]
+    :param input_list: raw inputs that determine model shape, with fuel_type first
+    :param overrides: foliar overrides that can define the grid when other inputs have one cell each
     :return: (return_array, ref_array, ref_int_array)
     """
+    override_grids = [value for value in overrides if isinstance(value, np.ndarray) and value.size != 1]
+    if override_grids and not any(isinstance(value, np.ndarray) and value.size != 1 for value in input_list):
+        input_list = [None, *override_grids]
     if any(isinstance(data, np.ndarray) for data in input_list):
         return_array = True
 
@@ -317,19 +321,25 @@ def convert_grid_codes(fuel_type_array: np.ndarray) -> np.ndarray:
     return fuel_type_array
 
 
+def fit_override_shape(name, value, shape):
+    """Validate that an override can fill the model grid without changing its shape."""
+    value = normalize_single_cell_shape(value, shape)
+    if value is not None and value.size != 1:
+        try:
+            fits = np.broadcast_shapes(value.shape, shape) == shape
+        except ValueError:
+            fits = False
+        if not fits:
+            raise ValueError(f'{name} shape {value.shape} cannot broadcast to grid shape {shape}')
+    return value
+
+
 def fuel_mask_of(fuel_type) -> np.ndarray | None:
     """The mask of a prepared fuel grid, or ``None`` when no cell is masked (the common case costs nothing)."""
     if fuel_type is None:
         return None
     fuel_mask = np.ma.getmaskarray(fuel_type)
     return fuel_mask if fuel_mask.any() else None
-
-
-def normalize_fuel_shape(fuel_type: MaskedArray, shape: tuple[int, ...]) -> MaskedArray:
-    """Keep a one-cell fuel with extra singleton axes from expanding the model shape."""
-    if fuel_type.size == 1 and fuel_type.ndim > max(1, len(shape)):
-        return fuel_type.reshape(1)
-    return fuel_type
 
 
 def normalize_gc_updates(updates):
@@ -372,6 +382,13 @@ def normalize_model_input(name: str, value):
         # integer. Preserve NumPy's scalar promotion for that operand.
         alternate = np.asarray(270 if name == 'aspect' else 0)
         return value.astype(np.result_type(np.asarray(value), alternate), copy=False)
+    return value
+
+
+def normalize_single_cell_shape(value, shape):
+    """Remove excess singleton axes from a one-cell input so it fits the model grid."""
+    if value is not None and value.size == 1 and value.ndim > max(1, len(shape)):
+        return value.reshape(1)
     return value
 
 
@@ -422,7 +439,7 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
     unmasked = False
     if 'fuel_type' in updates:
         codes, ftypes = prepare_fuel_type(updates['fuel_type'], convert_fuel_type_codes)
-        fuel = normalize_fuel_shape(codes, shape), ftypes
+        fuel = normalize_single_cell_shape(codes, shape), ftypes
     next_fuel = current_fuel if fuel is None else fuel[0]
     wheat_transition = wheat_selection(current_fuel).any() or wheat_selection(next_fuel).any()
     shape_bound = fixed_shape or wheat_transition
@@ -502,8 +519,9 @@ def prepare_inputs(*, fuel_type, wx_date, lat, long, elevation, slope, aspect, w
         raise ValueError(f'Missing required parameters: {missing}')
     gfl = .35 if gfl is OMITTED else gfl
     gc = 80 if gc is OMITTED else gc
-    return_array, ref_array, ref_int_array = check_array(
-        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gc, *weather.values()])
+    grid_inputs = [fuel_type, lat, long, elevation, slope, aspect, ws, wd,
+                   ffmc, bui, pc, pdf, gfl, gc, *weather.values()]
+    return_array, ref_array, ref_int_array = check_array(grid_inputs, overrides=(d0, dj, fmc))
     range_policy = parse_range_policy(out_of_range)
     shape = ref_array.shape if return_array else ()
     verified, clips = _verify_input_details(
@@ -517,7 +535,8 @@ def prepare_inputs(*, fuel_type, wx_date, lat, long, elevation, slope, aspect, w
         ref_int_array = ref_int_array.reshape(1)
     raw = {name: getattr(verified, name) for name in (*MODEL_INPUTS, 'd0', 'dj', 'fmc')}
     normalized = {name: normalize_model_input(name, value) for name, value in raw.items()}
-    raw.update({name: _coerce_wheat_weather(name, value) for name, value in weather.items()})
+    raw.update({name: normalize_single_cell_shape(_coerce_wheat_weather(name, value), shape)
+                for name, value in weather.items()})
     raw.update(presence)
     validate_wheat_context(verified.fuel_type, raw, shape)
     fuel_mask = fuel_mask_of(verified.fuel_type)
@@ -592,7 +611,7 @@ def verify_inputs(*,
     """Return validated, normalized input fields before applying the fuel mask."""
     gc = resolve_gc(gc, gcf, required=True)
     return_array, ref_array, _ = check_array(
-        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gc])
+        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gc], overrides=(d0, dj, fmc))
     verified, _ = _verify_input_details(
         fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
         slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui,
