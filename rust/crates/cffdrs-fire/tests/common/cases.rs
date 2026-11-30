@@ -48,11 +48,6 @@ pub fn cases() -> Vec<(i32, f64, FbpInput)> {
         for cell in 0..48_u32 {
             for percentile in [50.0, 5.0, 95.0, f64::NAN, 0.0, 100.0] {
                 let mut i = FbpInput {
-                    fuel_type: fuel,
-                    wx_date: 20_230_000
-                        + 100 * (1 + i64::from(cell % 12))
-                        + 1
-                        + i64::from(cell % 28),
                     lat: rng.range(45.0, 62.0),
                     long: rng.range(-125.0, -90.0),
                     elevation: rng.range(-10.0, 1800.0),
@@ -65,7 +60,7 @@ pub fn cases() -> Vec<(i32, f64, FbpInput)> {
                     pc: rng.range(0.0, 100.0),
                     pdf: rng.range(0.0, 100.0),
                     gfl: Some(rng.range(0.1, 0.6)),
-                    gcf: Some(rng.range(0.0, 100.0)),
+                    gc: Some(rng.range(0.0, 100.0)),
                     temp: None,
                     rh: None,
                     cheney_mf_override: None,
@@ -74,6 +69,10 @@ pub fn cases() -> Vec<(i32, f64, FbpInput)> {
                     dj_override: None,
                     fmc_override: None,
                     hros_override: None,
+                    ..FbpInput::new(
+                        fuel,
+                        20_230_000 + 100 * (1 + i64::from(cell % 12)) + 1 + i64::from(cell % 28),
+                    )
                 };
                 match cell % 24 {
                     1 => i.lat = f64::NAN,
@@ -88,8 +87,8 @@ pub fn cases() -> Vec<(i32, f64, FbpInput)> {
                     10 => i.pc = f64::NAN,
                     11 => i.pdf = f64::NAN,
                     12 => i.gfl = Some(f64::NAN),
-                    13 => i.gcf = Some(f64::NAN),
-                    14 => i.gcf = Some(0.0),
+                    13 => i.gc = Some(f64::NAN),
+                    14 => i.gc = Some(0.0),
                     15 => {
                         i.d0_override = Some(rng.range(100.0, 200.0));
                         i.dj_override = Some(rng.range(100.0, 250.0));

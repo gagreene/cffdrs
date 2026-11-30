@@ -42,7 +42,7 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
         c_pc,
         c_pdf,
         c_gfl,
-        c_gcf,
+        c_gc,
         c_id,
     ) = (
         col("fuel_type"),
@@ -82,8 +82,6 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
         out.insert(
             id,
             FbpInput {
-                fuel_type: f[c_ft].trim().parse().expect("fuel_type"),
-                wx_date: f[c_date].trim().parse().expect("wx_date"),
                 lat: num(&f, c_lat, f64::NAN),
                 long: num(&f, c_long, f64::NAN),
                 elevation: num(&f, c_elev, f64::NAN),
@@ -97,7 +95,7 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
                 pc: num(&f, c_pc, 50.0),
                 pdf: num(&f, c_pdf, 35.0),
                 gfl: Some(num(&f, c_gfl, 0.35)),
-                gcf: Some(num(&f, c_gcf, 80.0)),
+                gc: Some(num(&f, c_gc, 80.0)),
                 temp: None,
                 rh: None,
                 cheney_mf_override: None,
@@ -120,6 +118,10 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
                 },
                 fmc_override: None,
                 hros_override: None,
+                ..FbpInput::new(
+                    f[c_ft].trim().parse().expect("fuel_type"),
+                    f[c_date].trim().parse().expect("wx_date"),
+                )
             },
         );
     }

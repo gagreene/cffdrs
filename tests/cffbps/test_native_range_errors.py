@@ -12,7 +12,7 @@ native = pytest.importorskip('cffdrs._rust')
 
 def test_native_range_error_constructor_and_setters():
     defaults = dict(fuel_type=2, lat=53, long=-115, elevation=200, slope=0, aspect=0, pc=50,
-                    pdf=35, gfl=0.35, gcf=80, ws=10, wd=120, ffmc=90, bui=65, wx_date=20230615)
+                    pdf=35, gfl=0.35, gc=80, ws=10, wd=120, ffmc=90, bui=65, wx_date=20230615)
     with pytest.raises(InputRangeError) as error:
         native.FbpGrid(**(defaults | {'ws': -9999}))
     assert error.value.args == ('ws', (0., None), 1, ((),), (-9999.,), (-9999.,))

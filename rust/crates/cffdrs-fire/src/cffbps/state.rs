@@ -45,11 +45,12 @@ pub struct StageParams {
 /// The values of every [`Field`] for one cell, plus the scalar
 /// [`StageParams`].
 ///
-/// [`CellState::set`] stores a value as given; it has none of the side effects
+/// [`CellState::set`] stores a value as given; it omits side effects
 /// the grid-level API gives some fields (such as clearing the `hros` growth
 /// provenance or redirecting `wd` to `wd_in`), so it can also poison any field
 /// for the stage tests. `set(Field::FuelType, v)` changes the fuel the stages
-/// use (`v` truncated to an integer code).
+/// use (`v` truncated to an integer code) and clears retained surface and crown
+/// spread rates when moving between wheat and other fuels.
 #[derive(Clone, Debug)]
 pub struct CellState {
     values: [f64; Field::COUNT],
@@ -81,7 +82,7 @@ impl CellState {
             pc: g(Field::Pc),
             pdf: g(Field::Pdf),
             gfl: g(Field::Gfl),
-            gcf: g(Field::Gcf),
+            gc: g(Field::Gc),
         }
     }
 
@@ -161,7 +162,7 @@ impl CellState {
                         self.get(F::Slope),
                         self.get(F::AspectIn),
                         self.wheat_moisture(),
-                        self.get(F::Gcf),
+                        self.get(F::Gc),
                     );
                     self.set(F::Wsv, speed);
                     self.set(F::Raz, bearing);
@@ -176,7 +177,7 @@ impl CellState {
                     F::Bui,
                     F::Pc,
                     F::Pdf,
-                    F::Gcf,
+                    F::Gc,
                 ]);
                 let SpreadIndices {
                     rsz,
@@ -239,7 +240,7 @@ impl CellState {
                             ft,
                             self.get(F::Wsv),
                             self.wheat_moisture(),
-                            self.get(F::Gcf),
+                            self.get(F::Gc),
                         )
                     };
                     self.set(F::Hros, self.hros_injection.unwrap_or(head));
@@ -480,7 +481,7 @@ impl CellState {
             (Field::Pc, n.pc),
             (Field::Pdf, n.pdf),
             (Field::Gfl, n.gfl),
-            (Field::Gcf, n.gcf),
+            (Field::Gc, n.gc),
             (Field::Temp, input.temp.unwrap_or(f64::NAN)),
             (Field::Rh, input.rh.unwrap_or(f64::NAN)),
             (
@@ -580,7 +581,13 @@ impl CellState {
             // Saturating cast (NaN gives 0): an integral code converts exactly.
             #[allow(clippy::cast_possible_truncation)]
             let code = v as i32;
-            self.ft = FuelType::from_code(code);
+            let fuel = FuelType::from_code(code);
+            if self.ft.is_wheat() != fuel.is_wheat() {
+                for field in [Field::Sros, Field::Cros] {
+                    self.values[field.index()] = field.template_value();
+                }
+            }
+            self.ft = fuel;
         }
     }
 

@@ -52,6 +52,9 @@ pub struct FbpInput {
     /// Grass fuel load, kg/m^2. None selects the fuel's default.
     pub gfl: Option<f64>,
     /// Grass curing factor, percent. None selects the fuel's default.
+    pub gc: Option<f64>,
+    /// Previous name for grass curing. Used when `gc` is `None`.
+    #[deprecated(note = "Use gc instead. gcf will be removed in the next release.")]
     pub gcf: Option<f64>,
     /// Air temperature (°C) for wheat's AM60 moisture estimate.
     pub temp: Option<f64>,
@@ -82,8 +85,13 @@ pub struct FbpInput {
 }
 
 impl FbpInput {
+    #[allow(deprecated)]
+    pub(crate) fn grass_curing(&self) -> Option<f64> {
+        self.gc.or(self.gcf)
+    }
+
     /// A cell with the Python package's `initialize` defaults: `pc` 50, `pdf` 35,
-    /// `gfl` 0.35, `gcf` 80, `percentile_growth` 50, no overrides. The environment
+    /// `gfl` 0.35, `gc` 80, `percentile_growth` 50, no overrides. The environment
     /// inputs (`lat`, `long`, `elevation`, `slope_pct`, `aspect_deg`, `ws`, `wd`,
     /// `ffmc`, `bui`) start as NaN, i.e. missing, and must be set by the caller.
     ///
@@ -106,6 +114,7 @@ impl FbpInput {
     /// assert!(run(&input).hros > 0.0);
     /// ```
     #[must_use]
+    #[allow(deprecated)]
     pub fn new(fuel_type: i32, wx_date: i64) -> Self {
         Self {
             fuel_type,
@@ -122,6 +131,7 @@ impl FbpInput {
             pc: 50.0,
             pdf: 35.0,
             gfl: None,
+            gc: None,
             gcf: None,
             temp: None,
             rh: None,
@@ -379,8 +389,6 @@ impl FbpResult {
 /// use cffdrs_fire::fbp::{run, FbpInput};
 ///
 /// let input = FbpInput {
-///     fuel_type: 2, // C-2 boreal spruce
-///     wx_date: 20_230_615,
 ///     lat: 52.0,
 ///     long: -115.0,
 ///     elevation: 800.0,
@@ -393,7 +401,7 @@ impl FbpResult {
 ///     pc: 0.0,
 ///     pdf: 0.0,
 ///     gfl: Some(0.0),
-///     gcf: Some(0.0),
+///     gc: Some(0.0),
 ///     temp: None,
 ///     rh: None,
 ///     cheney_mf_override: None,
@@ -402,6 +410,7 @@ impl FbpResult {
 ///     dj_override: None,
 ///     fmc_override: None,
 ///     hros_override: None,
+///     ..FbpInput::new(2, 20_230_615)
 /// };
 /// let result = run(&input);
 /// assert!(result.hros > 0.0);
@@ -667,7 +676,8 @@ pub fn try_run(input: &FbpInput) -> Result<FbpResult, super::input_range::InputR
             *value = adjusted.at(0);
         }
     }
-    for (field, value) in [(Field::Gfl, &mut input.gfl), (Field::Gcf, &mut input.gcf)] {
+    input.gc = input.grass_curing();
+    for (field, value) in [(Field::Gfl, &mut input.gfl), (Field::Gc, &mut input.gc)] {
         if let Some(cell) = value {
             if let Some(adjusted) = check(field, PerCell::Const(*cell), &[input.fuel_type])? {
                 *cell = adjusted.at(0);

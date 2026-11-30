@@ -48,12 +48,12 @@ def make(request):
 
 # ---- clipping ----
 def test_negative_grass_curing_clips_to_the_zero_input(make):
-    reference = make(fuel_type=14, gcf=0.0)
+    reference = make(fuel_type=14, gc=0.0)
     with pytest.warns(InputRangeWarning) as caught:
-        clipped = make(fuel_type=14, gcf=-20.0, out_of_range='clip')
+        clipped = make(fuel_type=14, gc=-20.0, out_of_range='clip')
 
     assert len(caught) == 1
-    assert caught[0].message.diagnostic.input_name == 'gcf'
+    assert caught[0].message.diagnostic.input_name == 'gc'
     assert caught[0].message.diagnostic.original_range == (-20.0, -20.0)
     np.testing.assert_allclose(clipped.runFBP(), reference.runFBP(), rtol=1e-9, atol=1e-12)
     assert clipped.getParams(['hros'])[0] >= 0.0
@@ -514,13 +514,13 @@ def test_fuel_change_can_repair_a_previously_hidden_input_in_the_same_batch(make
 
 
 def test_changing_fuel_clips_hidden_optional_input_once(make):
-    model = make(fuel_type=np.array([2, 0]), gcf=np.array([80.0, 150.0]), out_of_range='clip')
+    model = make(fuel_type=np.array([2, 0]), gc=np.array([80.0, 150.0]), out_of_range='clip')
     with pytest.warns(InputRangeWarning) as caught:
         model.fuel_type = np.array([2, 14])
 
     assert len(caught) == 1
     summary = caught[0].message.diagnostic
-    assert summary.input_name == 'gcf'
+    assert summary.input_name == 'gc'
     assert summary.original_range == (150.0, 150.0)
     assert summary.count == 1
     with warnings.catch_warnings(record=True) as repeated:

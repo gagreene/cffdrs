@@ -20,6 +20,9 @@ def calc_cfc(*,
              pc: MaskedArray,
              pdf: MaskedArray) -> MaskedArray:
     """Calculate crown fuel consumed (kg/m^2)."""
+    if fuel_type.ndim == 0 and mask.is_masked(fuel_type):
+        # Masked scalar comparisons return the untyped masked singleton.
+        fuel_type = fuel_type.reshape(1)
     return mask.where((fuel_type == 10) | (fuel_type == 11),
                       cfb * cfl * pc / 100,
                       mask.where((fuel_type == 12) | (fuel_type == 13),

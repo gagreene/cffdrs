@@ -115,3 +115,14 @@ def test_multiprocessing_reuses_valid_input_buffers(monkeypatch):
     with pytest.raises(PoolStart):
         parallel.fbpMultiprocessArray(**args)
     assert any(array is args["ws"] for array in split_arrays)
+
+
+@pytest.mark.parametrize('block_size', [0, -2])
+def test_multiprocessing_rejects_nonpositive_block_size(monkeypatch, block_size):
+    def fail_to_start(*args, **kwargs):
+        pytest.fail('invalid block size must be rejected before starting workers')
+
+    monkeypatch.setattr(parallel, 'Pool', fail_to_start)
+    args = _grid_inputs() | {'ws': 20., 'block_size': block_size}
+    with pytest.raises(ValueError, match='block_size must be positive'):
+        parallel.fbpMultiprocessArray(**args)

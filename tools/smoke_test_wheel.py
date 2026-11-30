@@ -139,7 +139,7 @@ def make_grid():
         "ws": rng.uniform(1, 40, shape),
         "wd": rng.uniform(0, 360, shape),
         "pc": rng.uniform(0, 100, shape),
-        "gcf": rng.uniform(10, 100, shape),
+        "gc": rng.uniform(10, 100, shape),
     }
     return g
 
@@ -150,7 +150,7 @@ def run_python(g, percentile):
         fuel_type=g["fuel_type"].astype(np.float64), wx_date=SCALARS["wx_date"],
         lat=g["lat"], long=g["long"], elevation=g["elevation"], slope=g["slope"], aspect=g["aspect"],
         ws=g["ws"], wd=g["wd"], ffmc=SCALARS["ffmc"], bui=SCALARS["bui"], pc=g["pc"],
-        pdf=SCALARS["pdf"], gfl=SCALARS["gfl"], gcf=g["gcf"],
+        pdf=SCALARS["pdf"], gfl=SCALARS["gfl"], gc=g["gc"],
         out_request=FIELDS, percentile_growth=percentile,
     )
     return {n: np.ma.asarray(a).astype(np.float64).filled(np.nan) for n, a in zip(FIELDS, fbp.runFBP(), strict=True)}
@@ -159,7 +159,7 @@ def run_python(g, percentile):
 def run_rust(g, percentile, wx_date=None):
     res = _rust.run_fbp_grid(
         g["fuel_type"], g["lat"], g["long"], g["elevation"], g["slope"], g["aspect"],
-        g["pc"], g["gcf"], g["ws"], g["wd"],
+        g["pc"], g["gc"], g["ws"], g["wd"],
         SCALARS["wx_date"] if wx_date is None else wx_date,
         SCALARS["ffmc"], SCALARS["bui"], SCALARS["pdf"], SCALARS["gfl"], float(percentile),
     )

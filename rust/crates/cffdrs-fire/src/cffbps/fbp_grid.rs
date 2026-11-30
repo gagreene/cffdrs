@@ -196,7 +196,7 @@ const INPUTS: [Field; 16] = [
     Field::Pc,
     Field::Pdf,
     Field::Gfl,
-    Field::Gcf,
+    Field::Gc,
     Field::Temp,
     Field::Rh,
     Field::CheneyMfOverride,
@@ -295,6 +295,36 @@ impl FbpGrid {
         self.fmc_versions[input as usize] += 1;
     }
 
+    /// Clear only retained spread cells whose fuel crosses the wheat boundary.
+    fn clear_wheat_transition_spread(&mut self, codes: &[i32]) {
+        let changed = self.fuel.iter().zip(codes).map(|(&old, &new)| {
+            FuelType::from_code(old).is_wheat() != FuelType::from_code(new).is_wheat()
+        });
+        for field in [Field::Sros, Field::Cros] {
+            let Slot::Stored(rate) = &mut self.slots[field.index()] else {
+                continue;
+            };
+            let template = field.template_value();
+            if let OwnedPerCell::Const(value) = rate {
+                if value.to_bits() == template.to_bits() || !changed.clone().any(|cell| cell) {
+                    continue;
+                }
+                if changed.clone().all(|cell| cell) {
+                    *value = template;
+                    continue;
+                }
+                *rate = OwnedPerCell::Cells(vec![*value; self.n]);
+            }
+            if let OwnedPerCell::Cells(rates) = rate {
+                for (value, changed) in rates.iter_mut().zip(changed.clone()) {
+                    if changed {
+                        *value = template;
+                    }
+                }
+            }
+        }
+    }
+
     /// Runs `stage` over every cell and returns the values of `keep` (in its
     /// order). Checks every read first.
     fn compute(
@@ -341,7 +371,7 @@ impl FbpGrid {
         let dj = self.dj.as_ref().map(|d| d.resolved.as_per_cell());
         let wx_date = self.wx_date;
         let load = self.optional_input(Field::Gfl);
-        let curing = self.optional_input(Field::Gcf);
+        let curing = self.optional_input(Field::Gc);
         fill_chunks(self.n, threads, &mut out, |start, len, part| {
             // A stage reads only its declared fields, so one state serves the
             // whole chunk once those are loaded for each cell.
@@ -360,9 +390,7 @@ impl FbpGrid {
                 for (f, p) in &sources {
                     let value = match *f {
                         Field::Gfl => super::normalize::grass_input(*f, load.map(|v| v.at(i)), ft),
-                        Field::Gcf => {
-                            super::normalize::grass_input(*f, curing.map(|v| v.at(i)), ft)
-                        }
+                        Field::Gc => super::normalize::grass_input(*f, curing.map(|v| v.at(i)), ft),
                         _ => p.at(i),
                     };
                     s.set(*f, value);
@@ -439,7 +467,7 @@ impl FbpGrid {
             pct_conifer: self.input(Field::Pc),
             pct_dead_fir: self.input(Field::Pdf),
             grass_fuel_load: self.optional_input(Field::Gfl),
-            grass_curing: self.optional_input(Field::Gcf),
+            grass_curing: self.optional_input(Field::Gc),
             temp: self.optional_input(Field::Temp),
             rh: self.optional_input(Field::Rh),
             cheney_mf_override: self.optional_input(Field::CheneyMfOverride),
@@ -538,7 +566,7 @@ impl FbpGrid {
 
     /// Replace a stored input, normalised.
     fn set_input(&mut self, field: Field, values: &OwnedPerCell) {
-        self.slots[field.index()] = Slot::Input(if matches!(field, Field::Gfl | Field::Gcf) {
+        self.slots[field.index()] = Slot::Input(if matches!(field, Field::Gfl | Field::Gc) {
             values.clone()
         } else {
             normalized(field, values.as_per_cell(), &self.fuel)
@@ -674,6 +702,8 @@ impl FbpGrid {
     ///
     /// `None` clears an optional wheat weather, grass load or curing input.
     /// Required inputs must have values. Computed fields use `set`.
+    /// Switching between wheat and other fuels clears retained surface and
+    /// crown spread rates on the changed cells.
     ///
     /// # Errors
     ///
@@ -711,7 +741,7 @@ impl FbpGrid {
                 }
             } else if !matches!(
                 field,
-                Field::Gfl | Field::Gcf | Field::Temp | Field::Rh | Field::CheneyMfOverride
+                Field::Gfl | Field::Gc | Field::Temp | Field::Rh | Field::CheneyMfOverride
             ) {
                 return Err(GridError::InvalidInputUpdate(field));
             }
@@ -738,6 +768,7 @@ impl FbpGrid {
             }
         }
         if let Some(codes) = fuel {
+            self.clear_wheat_transition_spread(codes);
             self.fuel = codes.to_vec();
             self.fmc_record = None;
         }
@@ -805,7 +836,7 @@ impl FbpGrid {
                 })
                 .collect());
         }
-        if matches!(field, Field::Gfl | Field::Gcf) {
+        if matches!(field, Field::Gfl | Field::Gc) {
             let values = self.optional_input(field);
             return Ok(self
                 .fuel
@@ -866,7 +897,7 @@ impl FbpGrid {
     ///
     /// Every input is copied and normalised as [`fbp::run`](crate::cffbps::fbp::run)
     /// does (negative `slope`, `ws`, `ffmc`, `bui`, `pc`, `pdf`, `gfl` clamp to
-    /// 0, a negative aspect becomes 270, a zero `gcf` becomes 0.1, `long` is
+    /// 0, a negative aspect becomes 270, a zero `gc` becomes 0.1, `long` is
     /// stored as its magnitude); the normalisation is idempotent. The `d0` /
     /// `dj` overrides of `input` are stored as with
     /// [`FbpGrid::set_override`]. The plan is every stage.
@@ -905,7 +936,7 @@ impl FbpGrid {
         }
         for (field, values) in [
             (Field::Gfl, input.grass_fuel_load),
-            (Field::Gcf, input.grass_curing),
+            (Field::Gc, input.grass_curing),
             (Field::Temp, input.temp),
             (Field::Rh, input.rh),
             (Field::CheneyMfOverride, input.cheney_mf_override),
@@ -1091,7 +1122,7 @@ impl FbpGrid {
     /// `set(Hros, ..)` also resets the `hros_growth_nan` provenance to 0,
     /// and setting a `calcFMC` output makes the next `calcFMC` recompute. Setting
     /// `fmc` sets the `fmc` override (see [`FbpGrid::set_override`]). On
-    /// an input (`lat long elevation slope pc pdf gfl gcf ws ffmc bui`) it
+    /// an input (`lat long elevation slope pc pdf gfl gc ws ffmc bui`) it
     /// replaces the stored input, normalised like [`FbpGrid::new`], and
     /// persists across `reset` and `run_fused`. `wd` / `wd_in` and `aspect` /
     /// `aspect_in` replace the wind direction / aspect input and discard the

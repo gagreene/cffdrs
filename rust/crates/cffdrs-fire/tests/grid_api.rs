@@ -210,8 +210,6 @@ fn big_fields(b: &Big, threads: usize, non_modeled: NonModeled) -> GridFields {
 /// The scalar input of cell `i`; `dj` is the already-resolved override.
 fn cell(inp: &GridInput<'_>, i: usize, dj: Option<f64>) -> FbpInput {
     FbpInput {
-        fuel_type: inp.fuel_type[i],
-        wx_date: inp.wx_date,
         lat: at(inp.lat, i),
         long: at(inp.long, i),
         elevation: at(inp.elevation, i),
@@ -224,7 +222,7 @@ fn cell(inp: &GridInput<'_>, i: usize, dj: Option<f64>) -> FbpInput {
         pc: at(inp.pct_conifer, i),
         pdf: at(inp.pct_dead_fir, i),
         gfl: inp.grass_fuel_load.map(|p| at(p, i)),
-        gcf: inp.grass_curing.map(|p| at(p, i)),
+        gc: inp.grass_curing.map(|p| at(p, i)),
         temp: None,
         rh: None,
         cheney_mf_override: None,
@@ -233,6 +231,7 @@ fn cell(inp: &GridInput<'_>, i: usize, dj: Option<f64>) -> FbpInput {
         dj_override: dj,
         fmc_override: inp.fmc.map(|p| at(p, i)),
         hros_override: None,
+        ..FbpInput::new(inp.fuel_type[i], inp.wx_date)
     }
 }
 

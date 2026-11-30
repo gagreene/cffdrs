@@ -18,7 +18,7 @@ try:
     _rust = native_fbp_extension()
 except (ImportError, OSError) as error:
     raise ImportError('Rust FBP requires the cffdrs extension: install with pip install cffdrs-fire '
-                      'or build the checkout with uv sync --extra test --extra dev') from error
+                      f'or build the checkout with uv sync --extra test --extra dev. {error}') from error
 
 _INPUTS = (*inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER)
 _ALIASES = {'bfW': 'bfw', 'accel_param': 'accel'}
@@ -80,6 +80,9 @@ class FBP:
     """FBP with Rust calculations and explicit owned-input update routes."""
 
     def __getattr__(self, name):
+        if name == 'gcf':
+            inputs.warn_gcf()
+            return self.gc
         if name in _INPUTS and self._grid is not None:
             return self._grid.get(name)
         if name == 'fuel_type' and self._grid is not None:
@@ -99,6 +102,9 @@ class FBP:
         object.__setattr__(self, 'initialized', False)
 
     def __setattr__(self, name, value):
+        if name == 'gcf':
+            inputs.warn_gcf()
+            name = 'gc'
         if name in _UNSUPPORTED:
             raise NotImplementedError(f"{name} is unsupported on Rust FBP; use backend='python'")
         if not name.startswith('_') and self._grid is not None and (
@@ -140,6 +146,11 @@ class FBP:
         # Hidden values are kept in the facade and restored on fuel replacement.
         if name not in inputs.FUEL_MASKED_NAMES:
             value = inputs.apply_fuel_mask(value, fuel_mask)
+        return self._boundary(value, shape)
+
+    def _override_boundary(self, value, shape):
+        if value is not None and value.size != 1 and value.shape != shape:
+            return np.broadcast_to(to_nan(value), shape)
         return self._boundary(value, shape)
 
     def _prepare_dj_warnings(self, updates, prepared_overrides):
@@ -246,8 +257,8 @@ class FBP:
 
     def _update_inputs(self, updates, overrides=None, *, warning_updates=None):
         self._require()
-        overrides = {} if overrides is None else overrides
         shape = self._grid.shape
+        overrides = {name: inputs.fit_override_shape(name, value, shape) for name, value in (overrides or {}).items()}
         prepared = inputs.prepare_input_updates(
             updates, self._raw, self._fuel, shape=shape, range_policy=self._range_policy,
             convert_fuel_type_codes=self.convert_fuel_type_codes, fixed_shape=True)
@@ -255,7 +266,7 @@ class FBP:
         next_fuel = self._fuel if fuel is None else fuel
         raw = self._raw | prepared.raw
         values = prepared.values.copy()
-        for name in ('gfl', 'gcf'):
+        for name in ('gfl', 'gc'):
             if name in values or fuel is not None:
                 values[name] = self._grass_input(name, raw, next_fuel)
         native_values = {name: self._input_boundary(name, value, shape, prepared.fuel_mask)
@@ -263,7 +274,7 @@ class FBP:
         native_fuel = self._fuel_boundary(fuel, shape) if fuel is not None else None
         masked_overrides = inputs.prepare_override_updates(
             overrides, self._raw, prepared.fuel_mask, refresh=prepared.refresh_overrides)
-        prepared_overrides = {name: (raw, supplied, self._boundary(supplied, shape))
+        prepared_overrides = {name: (raw, supplied, self._override_boundary(supplied, shape))
                               for name, (raw, supplied) in masked_overrides.items()}
         inputs.warn_input_range_clips(prepared.range_clips)
         warned = (self._prepare_dj_warnings(warning_updates, prepared_overrides)
@@ -343,7 +354,7 @@ class FBP:
                 ) and not _has_calculate(supplied):
                     dtype = np.result_type(supplied.dtype, np.int64)
             if name == 'fuel_type':
-                result = np.broadcast_to(self._fuel.data, self._grid.shape or (1,))
+                result = np.broadcast_to(self._fuel.filled(0), self._grid.shape or (1,))
                 dtype = self._fuel.dtype
             elif name == 'd0' and self._overrides['d0'] is not None:
                 supplied = self._overrides['d0']
@@ -374,13 +385,14 @@ class FBP:
 
     def initialize(self, fuel_type=None, wx_date=None, lat=None, long=None, elevation=None,
                    slope=None, aspect=None, ws=None, wd=None, ffmc=None, bui=None,
-                   pc=50, pdf=35, gfl=inputs.OMITTED, gcf=inputs.OMITTED, d0=None, dj=None, out_request=None,
+                   pc=50, pdf=35, gfl=inputs.OMITTED, gc=inputs.OMITTED, d0=None, dj=None, out_request=None,
                    convert_fuel_type_codes=False, percentile_growth=50, threads=1, fmc=None, *,
-                   out_of_range='error', temp=None, rh=None, cheney_mf_override=None):
+                   out_of_range='error', temp=None, rh=None, cheney_mf_override=None, gcf=inputs.OMITTED):
+        gc = inputs.resolve_gc(gc, gcf)
         prepared = inputs.prepare_inputs(
             fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
             slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf,
-            gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
+            gfl=gfl, gc=gc, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
             convert_fuel_type_codes=convert_fuel_type_codes, out_of_range=out_of_range, copy_inputs=True,
             temp=temp, rh=rh, cheney_mf_override=cheney_mf_override)
         verified = prepared.verified
@@ -393,19 +405,19 @@ class FBP:
         model_inputs = {name: getattr(verified, name) for name in inputs.MODEL_INPUTS}
         model_inputs.update({name: prepared.raw[name] for name in inputs.WHEAT_WEATHER})
         native = model_inputs | {name: self._grass_input(name, prepared.raw, verified.fuel_type)
-                                 for name in ('gfl', 'gcf')}
+                                 for name in ('gfl', 'gc')}
         values = {name: self._input_boundary(name, value, shape, fuel_mask) for name, value in native.items()}
         overrides = {name: getattr(verified, name) for name in ('d0', 'dj', 'fmc')}
+        native_overrides = {name: self._override_boundary(value, shape) for name, value in overrides.items()}
         # Keep the native projection available for scalar mask provenance.
         hidden_wsy = not prepared.return_array and 'wsy' not in request
         grid = _rust.FbpGrid(
-            fuel_type=self._fuel_boundary(verified.fuel_type, shape), **values, wx_date=wx_date,
+            fuel_type=self._fuel_boundary(verified.fuel_type, shape), **values, **native_overrides, wx_date=wx_date,
             percentile_growth=_percentile(percentile_growth),
-            d0=self._boundary(overrides['d0'], shape), dj=self._boundary(overrides['dj'], shape),
-            fmc=self._boundary(overrides['fmc'], shape),
             out_request=[*request, 'wsy'] if hidden_wsy else request, threads=threads)
         inputs.warn_input_range_clips(prepared.range_clips)
         inputs.warn_wheat_inputs(verified.fuel_type, prepared.raw, shape or (1,))
+        self.__dict__.pop('gc', None)
         self._range_policy = prepared.range_policy
         object.__setattr__(self, '_grid', grid)
         object.__setattr__(self, 'wx_date', wx_date)
@@ -461,6 +473,9 @@ class FBP:
 
     def set(self, name, value):
         self._require()
+        if name == 'gcf':
+            inputs.warn_gcf()
+            name = 'gc'
         if name in ('wd_in', 'aspect_in'):
             name = name.removesuffix('_in')
         if name in ('d0', 'dj', 'fmc'):
@@ -481,9 +496,9 @@ class FBP:
         self._require()
         if name not in ('d0', 'dj', 'fmc'):
             raise ValueError("set_override name must be 'd0', 'dj' or 'fmc'")
-        raw = coerce_override(name, values)
+        raw = inputs.fit_override_shape(name, coerce_override(name, values), self._grid.shape)
         supplied = inputs.apply_fuel_mask(raw, inputs.fuel_mask_of(self._fuel))
-        self._set_prepared_override(name, raw, supplied, self._boundary(supplied, self._grid.shape))
+        self._set_prepared_override(name, raw, supplied, self._override_boundary(supplied, self._grid.shape))
         self._warn_dj()
 
     def set_param(self, name, value):
@@ -496,6 +511,7 @@ class FBP:
             object.__setattr__(self, name, value)
 
     def setParams(self, set_dict):
+        set_dict = inputs.normalize_gc_updates(set_dict)
         overrides = inputs.verify_parameter_updates(set_dict)
         input_updates = {name: value for name, value in set_dict.items() if name in _INPUTS or name == 'fuel_type'}
         injections = {
