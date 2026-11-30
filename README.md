@@ -409,16 +409,17 @@ are plain `numpy.ndarray`, never masked arrays. Most computed floats are
 and injected results can preserve their dtype. Prepared array fuel is normally
 `int8`; scalar fuel mixed with arrays can retain `int64`. `fire_type` and
 `fi_class` arrays are `int64` (masked values 0 and -99 respectively). `dj` is
-`int64` when complete, `float64` with NaN when an override is missing. Fuel
-exports retain the prepared code beneath a mask. Missing values follow each
+`int64` when complete, `float64` with NaN when an override is missing. Masked
+and invalid fuel cells export code 0. Missing values follow each
 field's dependencies, not a blanket mask of every output, with one exception: fuel
 consumption (`ffc`, `wfc`, `sfc`, `cfc`, `tfc`) follows the spread, so it is 0 where the head
 rate of spread is 0 (for example D-2 with BUI below 70) and NaN where it is NaN.
 
 All-scalar inputs export Python scalars. Legacy masked/non-modeled cases can
 export floating zero even for nominal integer fields; missing explicit dates
-export NaN. Rust expands every result to the full grid shape; Python can keep
-scalar-derived results at `(1,)` and has legacy 0-d export differences.
+export NaN. With raster inputs, a scalar fuel code applies to every cell.
+Rust expands every result to the full grid shape. Python can keep scalar inputs
+and fields derived from them at `(1,)` and has legacy 0-d export differences.
 See [the detailed output contract](https://github.com/gagreene/cffdrs/blob/master/docs/CODEBASE.md#outputs-and-intentional-differences)
 for these measured exceptions.
 

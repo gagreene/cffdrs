@@ -349,7 +349,7 @@ class FBP:
                 ) and not _has_calculate(supplied):
                     dtype = np.result_type(supplied.dtype, np.int64)
             if name == 'fuel_type':
-                result = np.broadcast_to(self._fuel.data, self._grid.shape or (1,))
+                result = np.broadcast_to(self._fuel.filled(0), self._grid.shape or (1,))
                 dtype = self._fuel.dtype
             elif name == 'd0' and self._overrides['d0'] is not None:
                 supplied = self._overrides['d0']

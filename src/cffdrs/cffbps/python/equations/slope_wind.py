@@ -84,6 +84,9 @@ def calc_isi_rsi_be(*,
     the wind-adjusted ISI (via :func:`calc_slope_wind_isi`), RSI/BRSI, and BE.
     """
     curing: MaskedArray = resolve_gc(gc, gcf, required=True)
+    if fuel_type.ndim == 0 and mask.is_masked(fuel_type):
+        # Masked scalar comparisons return the untyped masked singleton.
+        fuel_type = fuel_type.reshape(1)
     with np.errstate(divide='ignore', invalid='ignore'):
         # Generate mixed-wood and grass masks
         m12_mask = (fuel_type == 10) | (fuel_type == 11)
@@ -104,6 +107,9 @@ def calc_isi_rsi_be(*,
         for ftype in mask.unique(fuel_type[~fuel_type.mask]):
             a_val, b_val, c_val, q_val, bui0_val, be_max_val = ros_params.get(ftype, (0, 0, 0, 0, 1, 1))
             ft_mask = (fuel_type == ftype)
+            if ft_mask.size == 1:
+                # A scalar boolean selects the entire coefficient raster or no cells.
+                ft_mask = ft_mask.reshape(())
             a[ft_mask] = a_val
             b[ft_mask] = b_val
             c[ft_mask] = c_val
