@@ -97,7 +97,7 @@
 //! [`cffbps::grid::BehaviourGrids`]; `run_grid` now returns a `Result` instead of
 //! panicking on bad input.
 //!
-//! Current versions are core 0.5.0 and `cffdrs-py` 0.4.0 (the Python
+//! Current versions are core 0.6.1 and `cffdrs-py` 0.5.1 (the Python
 //! distribution). The historical core 0.2.0 release had an independent binding version.
 //!
 //! # Developing
