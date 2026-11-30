@@ -256,6 +256,12 @@ class FBP:
             self._raw = self._raw | dict.fromkeys(inputs.WHEAT_WEATHER)
             for name in inputs.WHEAT_WEATHER:
                 setattr(self, '_' + name, None)
+            for name in ('open_fuel_types', 'non_crowning_fuels'):
+                codes = getattr(self, name)
+                setattr(self, name, [*codes, *(code for code in constants.WHEAT_CODES if code not in codes)])
+            self.fbpCBH_CFL_HT_LUT = self.fbpCBH_CFL_HT_LUT.copy()
+            for code in constants.WHEAT_CODES:
+                self.fbpCBH_CFL_HT_LUT.setdefault(code, constants.fbpCBH_CFL_HT_LUT[code])
         if '_fuel_snapshot' not in state:
             self._fuel_snapshot = None if self.fuel_type is None else self.fuel_type.copy()
         if '_hidden_fuel_codes' not in state:
