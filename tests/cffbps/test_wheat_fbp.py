@@ -264,6 +264,59 @@ def test_python_restores_pickled_model_without_fuel_snapshot():
 
 
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_restores_pre_wheat_saved_model():
+    model = _build('python', fuel_type=np.array([14, 2]), ffmc=95., bui=100., gfl=.4, gcf=75.)
+    model.fbpCBH_CFL_HT_LUT[2] = (4., .7, 7.)
+    model.open_fuel_types.remove(14)
+    expected = model.runFBP()
+    # The released Python facade stored the same legacy inputs without wheat state.
+    state = model.__dict__
+    for name in ('_fuel_snapshot', '_hidden_fuel_codes', '_running_fbp', '_wheat_cells', '_wheat_warned',
+                 '_temp', '_rh', '_cheney_mf_override'):
+        del state[name]
+    for name in ('ffmc_omitted', 'bui_omitted', 'gfl_omitted', 'gcf_omitted', 'gfl_scalar_nan', 'gcf_scalar_nan',
+                 'temp', 'rh', 'cheney_mf_override'):
+        del state['_raw'][name]
+    for name in ('open_fuel_types', 'non_crowning_fuels'):
+        state[name] = [code for code in state[name] if code not in (30, 31, 32)]
+    for code in (30, 31, 32):
+        del state['fbpCBH_CFL_HT_LUT'][code]
+    restored = pickle.loads(pickle.dumps(model))
+    np.testing.assert_allclose(restored.runFBP(), expected)
+    assert 14 not in restored.open_fuel_types
+    assert all(code in restored.open_fuel_types and code in restored.non_crowning_fuels for code in (30, 31, 32))
+    restored.setParams({'ws': 25.})
+    assert restored.temp is restored.rh is restored.cheney_mf_override is None
+    restored.setParams({'fuel_type': np.array([30, 2]), 'cheney_mf_override': 8.})
+    fresh = _build('python', fuel_type=np.array([30, 2]), ffmc=95., bui=100., gfl=.4, gcf=75.,
+                   ws=25., cheney_mf_override=8.)
+    fresh.fbpCBH_CFL_HT_LUT[2] = (4., .7, 7.)
+    np.testing.assert_allclose(restored.runFBP(), fresh.runFBP())
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+@pytest.mark.parametrize('update', ['in-place', 'setParams'])
+@pytest.mark.parametrize(('old', 'new', 'neighbour', 'field'),
+                         [(6, 30, 6, 'cros'), (30, 14, 30, 'sros'), (30, 14, 2, 'sros')])
+def test_python_staged_fuel_transition_clears_old_spread(old, new, neighbour, field, update):
+    weather = dict(ws=25., slope=40., ffmc=95., bui=100., cheney_mf_override=8., out_request=[field])
+    model = _build('python', fuel_type=np.array([old, neighbour]), **weather)
+    before = model.runFBP()[0]
+    assert before[0] > 0.
+    if update == 'in-place':
+        model.fuel_type[0] = new
+    else:
+        model.setParams({'fuel_type': np.array([new, neighbour])})
+    for stage in ('invertWindAspect', 'calcSF', 'calcISZ', 'calcFMC', 'calcISI_RSI_BE', 'calcROS', 'calcSFC',
+                  'getCBH_CFL', 'calcCSFI', 'calcRSO', 'calcC6BlendCFB', 'calcC6BlendCFC', 'calcC6CROS', 'calcC6HROS'):
+        getattr(model, stage)()
+    fresh = _build('python', fuel_type=np.array([new, neighbour]), **weather)
+    expected = fresh.runFBP()[0]
+    assert expected[0] == 0. and expected[1] == before[1]
+    np.testing.assert_allclose(model.getParams([field])[0], expected)
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
 @pytest.mark.parametrize('backend', ('python', 'rust'))
 @pytest.mark.parametrize('name, defaults', [('gfl', [.35, .53]), ('gcf', [80., 100.])])
 def test_clearing_grass_input_restores_mixed_fuel_defaults(backend, name, defaults):
