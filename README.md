@@ -235,15 +235,24 @@ outside a bound snaps to the bound. For larger finite deviations, opt in with
 per clipped field. Infinities raise in either mode. Use whole-field assignment
 or `setParams` for checked edits. Direct NumPy slice writes bypass those checks.
 
-### Wheat fuel types
+### Cheney grass and wheat fuel types
 
-The Python and Rust CPU backends support these surface-fire fuels.
+Fuel codes 30–32 select the natural, cut or grazed, and eaten-out grass
+rate-of-spread models of Cheney et al. (1998) in the Python and Rust CPU
+backends. The same models apply to the corresponding fully cured wheat
+conditions in the table, as evaluated by Cruz, Hurley, Bessell and Sullivan
+in 2020. [Cheney et al. (1998)](https://doi.org/10.1071/WF9980001) ·
+[Fire behaviour in wheat crops – effect of fuel structure on rate of fire spread](https://doi.org/10.1071/WF19139)
 
-| Code | Label | Spread model | Terrain reference | Default consumption |
-|---|---|---|---|---:|
-| 30 | `WHEAT_UNHARVESTED` | Cheney natural grass | O-1b | 0.53 kg/m² |
-| 31 | `WHEAT_HARVESTED` | Cheney cut or grazed grass | O-1a | 0.39 kg/m² |
-| 32 | `WHEAT_BALED` | Cheney eaten-out grass | O-1a | 0.32 kg/m² |
+| Code | Label | Cheney grass model | Corresponding wheat condition | Terrain reference | Wheat consumption default |
+|---|---|---|---|---|---:|
+| 30 | `WHEAT_UNHARVESTED` | Natural grass | Unharvested wheat | O-1b | 0.53 kg/m² |
+| 31 | `WHEAT_HARVESTED` | Cut or grazed grass | Harvested wheat | O-1a | 0.39 kg/m² |
+| 32 | `WHEAT_BALED` | Eaten-out grass | Harvested and baled wheat | O-1a | 0.32 kg/m² |
+
+For grassland runs, select the code for the fuel structure and supply the
+site's curing (`gcf`) and consumed fuel load (`gfl`). The defaults apply
+whenever these inputs are omitted and reflect the wheat application.
 
 ```python
 import numpy as np
@@ -278,9 +287,7 @@ default. Zero load gives zero spread and intensity. Final consumption also
 goes to zero when head spread goes to zero. Crown contributions are zero,
 and FBP ISI and buildup diagnostics are missing on wheat.
 
-[Cruz et al. (2020)](https://doi.org/10.1071/WF19139) evaluated the crop mapping
-to [Cheney et al. (1998)](https://doi.org/10.1071/WF9980001) in fully cured
-wheat. This implementation follows the [ConPyro conventions](https://github.com/gagreene/conpyro/blob/b388db795b654c7ade80cf3ed342eb6e976ede67/docs/reference/cheney_cruz/REFERENCE.md)
+This implementation follows the [ConPyro conventions](https://github.com/gagreene/conpyro/blob/b388db795b654c7ade80cf3ed342eb6e976ede67/docs/reference/cheney_cruz/REFERENCE.md)
 for [Cruz et al. (2015) curing](https://doi.org/10.1071/WF14146), the Spark
 low-wind and backing ellipse branches, and
 [Alexander (1982) heat yield](https://doi.org/10.1139/b82-048). On slopes, the
@@ -371,7 +378,7 @@ such as -999 is an ordinary number. Mask it before `initialize`, for example `np
 rasterio's `src.read(1, masked=True)`. Negative `ws`, `ffmc`, `bui`, `pc`, `pdf` and `gfl` are set to 0, so an unmasked
 -999 gives a plausible-looking wrong result.
 
-**The fuel grid mask applies to every dataset.** A cell whose fuel is masked or invalid (not 1-20) is missing in every
+**The fuel grid mask applies to every dataset.** Valid codes are 1–20 and 30–32. A cell whose fuel is masked or invalid is missing in every
 input and override, so its outputs are as for an invalid fuel with all other inputs missing (floats NaN, `fire_type` 0,
 `fi_class` -99, `dj` 0, and `fuel_type` 0). Non-fuel (19) and water (20) are valid codes and are not masked.
 
