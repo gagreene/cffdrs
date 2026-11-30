@@ -646,17 +646,7 @@ class FBP:
         self._running_fbp = False
         if '_fuel_snapshot' not in state:
             self._fuel_snapshot = self.fuel_type.copy()
-        if not self.return_array:
-            grids = {value.shape for value in (self.d0, self.dj)
-                     if isinstance(value, (np.ndarray, cp.ndarray)) and value.size != 1}
-            if len(grids) == 1:
-                shape = grids.pop()
-                for name in ('d0', 'dj'):
-                    value = getattr(self, name)
-                    if isinstance(value, (np.ndarray, cp.ndarray)):
-                        setattr(self, name, fit_override_shape(name, _device_input(value), shape))
-                self.ref_array = cp.zeros(shape, dtype=self.cupy_float_type)
-                self.return_array = True
+        self._restore_date_grid()
         if '_wheat_mask' in state:
             return
         self._wheat_mask = None
@@ -897,6 +887,38 @@ class FBP:
                     used = (used & (current == default)) | cp.isnan(current)
                 self._warn_count((fuel == code) & used,
                                  f'consumed load defaults to {default:g} kg/m² for fuel {code}')
+
+    def _restore_date_grid(self):
+        """Recover an older one-cell model whose dates supplied the actual grid."""
+        if self.ref_array.size != 1:
+            return
+        grids = {value.shape for value in (self.d0, self.dj)
+                 if isinstance(value, (np.ndarray, cp.ndarray)) and value.size != 1}
+        if len(grids) != 1:
+            return
+        shape = grids.pop()
+        slots = {*_WHEAT_INPUTS, *valid_outputs, '_raw_wd', '_raw_aspect', '_inverted_wd', '_inverted_aspect',
+                 '_fuel_snapshot', '_wheat_mask', 'accel_param', 'bfW', 'bros_cfb', 'brsi', 'c6_blend_cfb',
+                 'c6_blend_cfc', 'cf', 'cfros', 'hfros', 'isz', 'percentile_bros_cfb', 'percentile_cfb', 'rsc',
+                 'rss', 'sfros'}
+        for name in slots:
+            value = self.__dict__.get(name)
+            if isinstance(value, (np.ndarray, cp.ndarray)):
+                if name in ('d0', 'dj'):
+                    value = _device_input(value)
+                object.__setattr__(self, name, normalize_single_cell_shape(value, shape))
+        for name in ('_bearing_source_wd', '_bearing_source_aspect'):
+            source = self.__dict__.get(name)
+            if source is not None:
+                setattr(self, name, tuple(normalize_single_cell_shape(value, shape) for value in source))
+        sources = self.__dict__.get('_grass_sources')
+        if sources is not None:
+            self._grass_sources = {name: (normalize_single_cell_shape(value, shape),
+                                          normalize_single_cell_shape(omitted, shape)
+                                          if isinstance(omitted, (np.ndarray, cp.ndarray)) else omitted)
+                                   for name, (value, omitted) in sources.items()}
+        self.ref_array = cp.zeros(shape, dtype=self.cupy_float_type)
+        self.return_array = True
 
     def _run_fbp_stages(self, block):
         if block is not None:

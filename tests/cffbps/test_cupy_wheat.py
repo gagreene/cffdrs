@@ -265,9 +265,12 @@ def test_cupy_date_raster_handles_narrow_integers_and_missing_days(cupy_core, mi
     np.testing.assert_array_equal(np.isnan(fme), np.isnan(expected))
 
 
-def test_old_cupy_date_only_model_restores_raster_shape(cupy_core):
+@pytest.mark.parametrize('wind', [20., np.array([20.]), np.array([[[20.]]])])
+@pytest.mark.parametrize('fuel', [6, 30])
+def test_old_cupy_date_only_model_restores_raster_shape(cupy_core, wind, fuel):
     model = cupy_core.FBP()
-    model.initialize(**_BASE, fuel_type=6, ffmc=90., bui=80., out_request=['hros', 'd0'])
+    settings = _BASE | {'ws': wind, 'ffmc': 90., 'bui': 80., 'gfl': .53, 'cheney_mf_override': 8.}
+    model.initialize(**settings, fuel_type=fuel, out_request=['hros', 'd0'])
     # Older initialization stored the override but left the scalar templates in place.
     days = np.full((2, 3), 160)
     model.d0 = days
@@ -277,6 +280,7 @@ def test_old_cupy_date_only_model_restores_raster_shape(cupy_core):
         hros, d0 = restored.runFBP()
     assert hros.shape == days.shape
     np.testing.assert_array_equal(d0, days)
+    restored.setParams({'d0': days})
 
 
 def test_cupy_float32_date_raster_keeps_float32_foliar_results(cupy_core):

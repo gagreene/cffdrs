@@ -53,6 +53,14 @@ def test_override_raster_takes_precedence_over_single_cell_arrays(backend):
     np.testing.assert_array_equal(results['nd'], np.full(shape, 22.))
 
 
+@pytest.mark.parametrize('backend', ['python', 'rust'])
+def test_single_cell_weather_update_preserves_override_grid_shape(backend):
+    shape = (2, 3)
+    model = make(backend, fuel_type=6, d0=np.full(shape, 160.))
+    model.setParams({'ws': np.full((1, 1, 1), 20.)})
+    assert model.runFBP()[ALL.index('hros')].shape == shape
+
+
 @pytest.mark.parametrize('route', ['initialize', 'set_override', 'setParams', 'calcFMC'])
 def test_rust_broadcasts_compatible_overrides_into_an_existing_grid(route):
     shape = (2, 3)
@@ -85,15 +93,17 @@ def test_rust_fits_single_cell_override_before_applying_fuel_mask(route):
     equal(model.runFBP(), expected.runFBP())
 
 
-def test_old_override_only_python_model_restores_raster_shape():
+@pytest.mark.parametrize('wind', [20., np.array([20.]), np.array([[[20.]]])])
+def test_old_override_only_python_model_restores_raster_shape(wind):
     days = np.ma.array([[160, 161, 162], [163, 164, 165]], mask=[[0, 1, 0], [0, 0, 0]])
-    model = make('python', fuel_type=6)
+    model = make('python', fuel_type=6, ws=wind)
     # Older initialization stored the override but left the scalar templates in place.
     model._raw['dj'] = model._dj_supplied = days
     restored = pickle.loads(pickle.dumps(model))
     results = dict(zip(ALL, restored.runFBP(), strict=True))
     assert results['hros'].shape == days.shape
     np.testing.assert_array_equal(results['dj'], days.astype(float).filled(np.nan))
+    restored.set_override('dj', days)
 
 
 # ---- raster fuel tests ----

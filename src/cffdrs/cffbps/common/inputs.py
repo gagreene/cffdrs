@@ -129,6 +129,7 @@ def _fit_update_range(name, value, shape, fuel_mask, out_of_range, fixed_shape):
         if value.ndim > 1 and value.size == 1 and value.shape != shape:
             value = value.reshape(1)
     else:
+        value = normalize_single_cell_shape(value, shape)
         if value.size != 1:
             shape = np.broadcast_shapes(shape, value.shape)
         if fuel_mask is not None and fuel_mask.size != 1:

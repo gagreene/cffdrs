@@ -478,15 +478,27 @@ class FBP:
         self._fuel_snapshot = normalized
 
     def _restore_override_grid(self) -> None:
-        """Recover the grid of an old scalar-shaped model with a raster override."""
-        if self.return_array:
+        """Recover the grid of an old one-cell model with a raster override."""
+        if self.ref_array.size != 1:
             return
-        overrides = [self._raw.get(name) for name in ('d0', 'dj', 'fmc')]
+        override_names = ('d0', 'dj', 'fmc')
+        overrides = [self._raw.get(name) for name in override_names]
         if not any(isinstance(value, np.ndarray) and value.size != 1 for value in overrides):
             return
         self.return_array, self.ref_array, self.ref_int_array = inputs.check_array([], overrides=overrides)
+        shape = self.ref_array.shape
+        input_names = (*inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER)
+        self._raw = {name: inputs.normalize_single_cell_shape(value, shape) if isinstance(value, np.ndarray) else value
+                     for name, value in self._raw.items()}
+        slots = {*('_' + name for name in input_names), '_wd_in', '_wd_inv', '_aspect_in', '_aspect_inv',
+                 *(f'_{name}_{kind}' for name in override_names for kind in ('supplied', 'res'))}
+        for name in slots:
+            value = self.__dict__.get(name)
+            if value is not None:
+                object.__setattr__(self, name, inputs.normalize_single_cell_shape(value, shape))
+        self._fmc_cache = None
         if self._wheat_cells is not None:
-            self._wheat_cells = np.broadcast_to(self._wheat_cells, self.ref_array.shape)
+            self._wheat_cells = np.broadcast_to(inputs.normalize_single_cell_shape(self._wheat_cells, shape), shape)
 
     def _run_fbp_stages(self) -> list:
         # Check output requests values
