@@ -260,3 +260,36 @@ def test_legacy_host_fuels_broadcast_against_device_weather(cupy_core, host_fuel
         for field, got, want in zip(fields, model.runFBP(), reference.runFBP(), strict=True):
             assert got.shape == (2, 2)
             np.testing.assert_array_equal(got, want, err_msg=field)
+
+
+@pytest.mark.parametrize('edit', ['set_params', 'assignment', 'in_place'])
+@pytest.mark.parametrize('new_code', [14, 30])
+def test_reused_model_accepts_edits_to_broadcast_fuel(cupy_core, edit, new_code):
+    cp = cupy_core.cp
+    fields = ['sros', 'cros', 'hfros', 'sfc', 'hfi', 'fire_type']
+    inputs = dict(wx_date=20230701, lat=55., long=-110., elevation=500., slope=40.,
+                  aspect=180., wd=270., ffmc=95., bui=100., gfl=.45,
+                  cheney_mf_override=8., out_request=fields)
+    wind = np.array([[20., 22.], [25., 27.]])
+    fuel = cp.asarray([6, 2])
+    edited = cp.asarray([new_code, 2])
+    model, reference = (cupy_core.FBP() for _ in range(2))
+    model.initialize(**inputs, fuel_type=fuel, ws=wind)
+    reference.initialize(**inputs, fuel_type=cp.tile(edited, (2, 1)), ws=cp.asarray(wind))
+    with np.errstate(all='ignore'):
+        model.runFBP()
+        if edit == 'set_params':
+            weather = {'wd': cp.asarray([245., 275.]), 'ws': cp.asarray([20., 22.]),
+                       'gfl': cp.asarray([.4, .5])}
+            model.setParams({'fuel_type': edited, **weather})
+            reference.setParams({name: cp.tile(value, (2, 1)) for name, value in weather.items()})
+        elif edit == 'assignment':
+            model.fuel_type = edited
+        else:
+            live_fuel = model.fuel_type
+            live_fuel[...] = edited
+        actual, expected = model.runFBP(), reference.runFBP()
+    if edit == 'in_place':
+        assert model.fuel_type is live_fuel
+    for field, got, want in zip(fields, actual, expected, strict=True):
+        np.testing.assert_array_equal(got, want, err_msg=field)

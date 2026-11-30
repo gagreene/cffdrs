@@ -946,7 +946,11 @@ class FBP:
             if value is not None and value.size == 1:
                 value = value.reshape(())
             if value is not None and value.ndim and value.shape != self.ref_array.shape:
-                raise ValueError(f'{name} shape {value.shape} != grid shape {self.ref_array.shape}')
+                try:
+                    cp.broadcast_to(value, self.ref_array.shape)
+                except ValueError as err:
+                    raise ValueError(f'{name} shape {value.shape} cannot broadcast to grid shape '
+                                     f'{self.ref_array.shape}') from err
             values[name] = value
         fuel = values.get('fuel_type', self.fuel_type)
         previous_fuel = self._fuel_snapshot
