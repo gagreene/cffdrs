@@ -19,7 +19,6 @@ __author__ = ['Gregory A. Greene']
 
 import os
 from typing import Union, Optional, Literal
-from operator import itemgetter
 from warnings import warn
 import numpy as np
 import rasterio as rio
@@ -622,7 +621,8 @@ class FBP:
             self._update_wheat_inputs({name: value})
             return
         if name in ('wd', 'aspect'):
-            object.__setattr__(self, '_raw_' + name, value)
+            self._set_bearing(name, value)
+            return
         if name == 'hfros' and getattr(self, 'initialized', False):
             self._sync_fuel_type()
             if self._wheat_mask is not None:
@@ -722,10 +722,11 @@ class FBP:
             )
         )
 
-    def _checkArray(self) -> None:
+    def _checkArray(self, *, host_fuel: bool) -> None:
         """
         Check if any of the core input parameters are CuPy arrays and standardize reference shapes.
 
+        :param host_fuel: Whether the normalized fuel codes came from a host array.
         :return: None
         """
         input_list = [
@@ -736,22 +737,33 @@ class FBP:
         ]
         if self._wheat_mask is not None:
             input_list.extend((self.temp, self.rh, self.cheney_mf_override))
-            input_list = [value for value in input_list if not isinstance(value, cp.ndarray) or value.ndim]
+        arrays = [value for value in input_list if isinstance(value, (cp.ndarray, np.ndarray))]
+        if self._wheat_mask is not None:
+            arrays = [value for value in arrays if value.ndim]
+            required_shapes = {value.shape for value in arrays}
+        else:
+            host_arrays, device_arrays = [], []
+            for value in arrays:
+                if isinstance(value, np.ndarray) or (host_fuel and value is self.fuel_type):
+                    if value.ndim:
+                        host_arrays.append(value)
+                else:
+                    device_arrays.append(value)
+            required_shapes = {value.shape for value in device_arrays}
+            # Legacy host rasters can broadcast with device rasters. NumPy scalars do not set the grid shape.
+            arrays = device_arrays + host_arrays
+        if len(required_shapes) > 1:
+            raise ValueError(f'Array dimensions mismatch: {required_shapes}')
 
-        if any(isinstance(data, cp.ndarray) for data in input_list):
+        if arrays:
             self.return_array = True
-            array_indices = [i for i, data in enumerate(input_list) if isinstance(data, cp.ndarray)]
-            arrays = itemgetter(*array_indices)(input_list)
-            if isinstance(arrays, cp.ndarray):
-                arrays = [arrays]
-            shapes = {arr.shape for arr in arrays}
-            if len(shapes) > 1:
-                raise ValueError(f'Array dimensions mismatch: {shapes}')
-            first_array = arrays[0]
-            mask = cp.isnan(first_array)
-            self.ref_array = cp.where(mask,
-                                      cp.full_like(first_array, cp.nan, dtype=self.cupy_float_type),
-                                      cp.zeros_like(first_array, dtype=self.cupy_float_type))
+            shapes = {value.shape for value in arrays}
+            try:
+                shape = np.broadcast_shapes(*shapes)
+            except ValueError as err:
+                raise ValueError(f'Array dimensions mismatch: {shapes}') from err
+            mask = cp.broadcast_to(cp.isnan(_device_input(arrays[0])), shape)
+            self.ref_array = cp.where(mask, cp.nan, 0.).astype(self.cupy_float_type)
         else:
             self.return_array = False
             val = self.fuel_type
@@ -788,6 +800,29 @@ class FBP:
         if dtype is None:
             dtype = self.cupy_float_type
         return cp.full(self.ref_array.shape, fill_value, dtype=dtype)
+
+    def _invert_bearing(self, name: str) -> None:
+        raw = getattr(self, '_raw_' + name)
+        source_state = getattr(self, '_bearing_source_' + name, None)
+        if source_state is not None:
+            # Retain caller-side edits after a public-array edit has detached the raw values.
+            source, last_source = source_state
+            changed = (source != last_source) & ~(cp.isnan(source) & cp.isnan(last_source))
+            raw = cp.where(changed, source, raw)
+            source_state = source, source.copy()
+        previous = getattr(self, '_inverted_' + name, None)
+        current = getattr(self, name)
+        if previous is not None and not bool(cp.array_equal(current, previous, equal_nan=True)):
+            # Interpret edits to the public array as new raw inputs on those cells.
+            if source_state is None:
+                source_state = raw, raw.copy()
+            changed = (current != previous) & ~(cp.isnan(current) & cp.isnan(previous))
+            raw = cp.where(changed, current, raw)
+        inverted = cp.where(raw > 180, raw - 180, raw + 180)
+        object.__setattr__(self, '_raw_' + name, raw)
+        object.__setattr__(self, '_bearing_source_' + name, source_state)
+        object.__setattr__(self, name, inverted)
+        object.__setattr__(self, '_inverted_' + name, inverted.copy())
 
     def _report_wheat_inputs(self, fuel, sources, weather, checks=WHEAT_CHECKS, *, live_grass=None):
         cells = cp.isin(fuel, cp.asarray(WHEAT_CODES))
@@ -876,6 +911,12 @@ class FBP:
         """Replace non-finite CFB values with 0 and constrain the result to [0, 1]."""
         return cp.clip(cp.where(cp.isfinite(cfb), cfb, 0.0), 0, 1)
 
+    def _set_bearing(self, name: str, value) -> None:
+        object.__setattr__(self, name, value)
+        object.__setattr__(self, '_raw_' + name, value)
+        object.__setattr__(self, '_inverted_' + name, None)
+        object.__setattr__(self, '_bearing_source_' + name, None)
+
     def _sync_fuel_type(self):
         """Validate edits to the live CuPy fuel array before using cached fuel state."""
         if not getattr(self, 'initialized', False) or self._running_fbp:
@@ -905,7 +946,11 @@ class FBP:
             if value is not None and value.size == 1:
                 value = value.reshape(())
             if value is not None and value.ndim and value.shape != self.ref_array.shape:
-                raise ValueError(f'{name} shape {value.shape} != grid shape {self.ref_array.shape}')
+                try:
+                    cp.broadcast_to(value, self.ref_array.shape)
+                except ValueError as err:
+                    raise ValueError(f'{name} shape {value.shape} cannot broadcast to grid shape '
+                                     f'{self.ref_array.shape}') from err
             values[name] = value
         fuel = values.get('fuel_type', self.fuel_type)
         previous_fuel = self._fuel_snapshot
@@ -919,7 +964,8 @@ class FBP:
             raise ValueError('ffmc and bui are required with legacy fuels in a mixed raster')
         self._validate_wheat_weather(cells, values)
         grass = self._grass_sources.copy()
-        if self._use_raw_bearings or has_wheat:
+        had_wheat = getattr(self, '_has_used_wheat', getattr(self, '_use_raw_bearings', False))
+        if had_wheat or has_wheat:
             expected_grass = self._grass_inputs(previous_fuel, grass)
             for name, expected in zip(('gfl', 'gcf'), expected_grass, strict=True):
                 if name not in updates:
@@ -937,26 +983,26 @@ class FBP:
         for name, value in values.items():
             if name == 'fuel_type' and in_place_fuel:
                 self.fuel_type[...] = value
+            elif name in ('wd', 'aspect'):
+                self._set_bearing(name, value)
             else:
                 object.__setattr__(self, name, cp.atleast_1d(value) if name == 'fuel_type' else value)
-            if name in ('wd', 'aspect'):
-                object.__setattr__(self, '_raw_' + name, value)
         self._grass_sources = grass
-        leaving = self._wheat_mask if not has_wheat else (
-            None if self._wheat_mask is None else self._wheat_mask & ~cells)
         self._wheat_mask = cells if has_wheat else None
-        self._use_raw_bearings = self._use_raw_bearings or self._wheat_mask is not None
+        self._has_used_wheat = had_wheat or has_wheat
         self._missing_fbp_weather = missing
         self._wheat_warned = set(WHEAT_CHECKS)
-        if self._use_raw_bearings:
+        if self._has_used_wheat:
             self._write_grass_inputs()
         if 'fuel_type' in updates:
             self._fuel_snapshot = self.fuel_type.copy()
             self.ftypes = cp.array([int(ft) for ft in cp.asnumpy(cp.unique(self.fuel_type)) if ft in self.rosParams])
-            if leaving is not None:
-                for name in ('sfros', 'cfros', 'a', 'b', 'c', 'q', 'bui0', 'be_max', 'accel_param'):
-                    setattr(self, name, cp.where(leaving, 0., getattr(self, name)))
-                self.sfc = cp.where(leaving, cp.nan, self.sfc)
+            # Some stages write these fields only for fuels that define them.
+            changed = self.fuel_type != previous_fuel
+            for name in ('sfros', 'cfros', 'a', 'b', 'c', 'q', 'bui0', 'be_max', 'accel_param', 'cbh', 'cfl'):
+                setattr(self, name, cp.where(changed, 0., getattr(self, name)))
+            for name in ('ffc', 'wfc', 'sfc'):
+                setattr(self, name, cp.where(changed, cp.nan, getattr(self, name)))
 
     def _validate_wheat_weather(self, cells, updates=None):
         if not bool(cells.any()):
@@ -973,15 +1019,7 @@ class FBP:
 
         :return: None
         """
-        if isinstance(self.fuel_type, str):
-            self.fuel_type = cp.asarray([fbpFTCode_AlphaToNum_LUT.get(self.fuel_type)], dtype=cp.int8)
-        elif isinstance(self.fuel_type, np.ndarray) and self.fuel_type.dtype.kind in ('U', 'S'):
-            convert = np.vectorize(fbpFTCode_AlphaToNum_LUT.get)
-            self.fuel_type = cp.asarray(convert(self.fuel_type), dtype=cp.int8)
-        elif isinstance(self.fuel_type, cp.ndarray) and self.fuel_type.dtype.kind in ('U', 'S'):
-            convert = cp.vectorize(fbpFTCode_AlphaToNum_LUT.get)
-            self.fuel_type = convert(self.fuel_type).astype(cp.int8)
-        elif not isinstance(self.fuel_type, cp.ndarray):
+        if not isinstance(self.fuel_type, cp.ndarray):
             self.fuel_type = cp.asarray([self.fuel_type], dtype=cp.int8)
 
         if self.convert_fuel_type_codes:
@@ -1002,7 +1040,7 @@ class FBP:
             val = getattr(self, attr)
             if val is None:
                 val = default
-            setattr(self, attr, cp.asarray(val, dtype=self.cupy_float_type))
+            setattr(self, attr, _device_input(val, self.cupy_float_type))
 
         if self.return_array:
             if self.return_array_as not in ['cupy', 'numpy']:
@@ -1699,10 +1737,10 @@ class FBP:
         self._warn_wheat_stage('calcSFC')
         ft = self.fuel_type
 
-        # Initialize arrays
-        ffc = cp.full_like(ft, cp.nan, dtype=self.cupy_float_type)
-        wfc = cp.full_like(ft, cp.nan, dtype=self.cupy_float_type)
-        sfc = cp.full_like(ft, cp.nan, dtype=self.cupy_float_type)
+        # Start from missing values so this stage replaces consumption from a prior run.
+        ffc = self._init_array(cp.nan)
+        wfc = self._init_array(cp.nan)
+        sfc = self._init_array(cp.nan)
 
         # Define masks
         m1 = ft == 1
@@ -1756,9 +1794,9 @@ class FBP:
         sfc = cp.where(m18, ffc + wfc, sfc)
 
         # Assign final arrays
-        self.ffc = cp.where(~cp.isnan(ffc), ffc, self.ffc)
-        self.wfc = cp.where(~cp.isnan(wfc), wfc, self.wfc)
-        self.sfc = cp.where(~cp.isnan(sfc), sfc, self.sfc)
+        self.ffc = ffc
+        self.wfc = wfc
+        self.sfc = sfc
         if self._wheat_mask is not None:
             self.ffc = cp.where(self._wheat_mask, cp.nan, self.ffc)
             self.wfc = cp.where(self._wheat_mask, cp.nan, self.wfc)
@@ -2102,10 +2140,13 @@ class FBP:
         :param return_array_as: If the results are arrays, the type of array to return as. Options: 'numpy', 'cupy'.
         """
         self.initialized = False
+        if fuel_type is None:
+            raise ValueError('Missing required parameter: fuel_type')
+        host_fuel = isinstance(fuel_type, (np.ndarray, list, tuple))
         codes = _fuel_codes(fuel_type)
         cells = cp.isin(codes, cp.asarray(WHEAT_CODES))
         self._wheat_mask = cells if bool(cells.any()) else None
-        self._use_raw_bearings = self._wheat_mask is not None
+        self._has_used_wheat = self._wheat_mask is not None
         self._missing_fbp_weather = {name for name, value in (('ffmc', ffmc), ('bui', bui)) if value is None}
         self.temp, self.rh, self.cheney_mf_override = (
             None if value is None else _device_input(value, self.cupy_float_type)
@@ -2118,10 +2159,12 @@ class FBP:
                 raise ValueError('ffmc and bui are required with legacy fuels in a mixed raster')
         if self._wheat_mask is not None or np.ma.isMaskedArray(fuel_type):
             fuel_type = codes if codes.ndim else int(codes.item())
-            lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf = (
-                _device_input(value, self.cupy_float_type) if isinstance(value, np.ndarray) else value
-                for value in (lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf)
-            )
+        elif isinstance(fuel_type, cp.ndarray):
+            # Keep the live device array when its codes are already canonical.
+            if fuel_type.dtype.kind not in ('i', 'u') or not bool(cp.array_equal(fuel_type, codes)):
+                fuel_type = codes
+        else:
+            fuel_type = codes if codes.ndim else int(codes.item())
         self.fuel_type = fuel_type
         self.wx_date = wx_date
         self.lat = lat
@@ -2144,7 +2187,7 @@ class FBP:
         self.percentile_growth = percentile_growth
         self.return_array_as = return_array_as
 
-        self._checkArray()
+        self._checkArray(host_fuel=host_fuel)
         self._verifyInputs()
         self._fuel_snapshot = self.fuel_type.copy()
         self._running_fbp = False
@@ -2233,13 +2276,8 @@ class FBP:
         :return: None
         """
         self._sync_fuel_type()
-        # Invert wind direction by 180 degrees (i.e., direction wind is heading to)
-        wd = self._raw_wd if self._use_raw_bearings else self.wd
-        object.__setattr__(self, 'wd', cp.where(wd > 180, wd - 180, wd + 180))
-
-        # Invert aspect by 180 degrees (i.e., up slope direction)
-        aspect = self._raw_aspect if self._use_raw_bearings else self.aspect
-        object.__setattr__(self, 'aspect', cp.where(aspect > 180, aspect - 180, aspect + 180))
+        self._invert_bearing('wd')
+        self._invert_bearing('aspect')
 
         return
 
