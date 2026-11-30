@@ -196,3 +196,97 @@ def test_cupy_clears_legacy_consumption_on_staged_switch_to_wheat(cupy_core):
         model.setParams({'fuel_type': 30})
         model.calcSFC()
     np.testing.assert_allclose(model.getParams(['ffc', 'wfc', 'sfc']), [np.nan, np.nan, .4])
+
+
+@pytest.mark.parametrize(('name', 'day'), [('d0', 160), ('dj', 182)])
+@pytest.mark.parametrize('grid', [False, True], ids=['scalar', 'mixed-grid'])
+def test_cupy_returns_integer_day_overrides(cupy_core, monkeypatch, name, day, grid):
+    broadcast = cupy_core.cp.broadcast_to
+
+    def broadcast_device_array(value, shape):
+        # CuPy's broadcast_to does not accept Python scalars as NumPy does.
+        if isinstance(value, int):
+            raise TypeError('broadcast_to requires a CuPy ndarray')
+        return broadcast(value, shape)
+
+    monkeypatch.setattr(cupy_core.cp, 'broadcast_to', broadcast_device_array)
+    model = cupy_core.FBP()
+    fuel = cupy_core.cp.asarray([30, 2]) if grid else 30
+    model.initialize(**_BASE, fuel_type=fuel,
+                     ffmc=90., bui=80., cheney_mf_override=8., **{name: day}, out_request=['hros', name])
+    with np.errstate(all='ignore'):
+        head, days = model.runFBP()
+    assert np.all(head > 0)
+    np.testing.assert_array_equal(days, [day, day] if grid else day)
+
+
+def test_cupy_clears_consumption_default_when_wheat_changes_to_o1a(cupy_core):
+    model = cupy_core.FBP()
+    model.initialize(**_BASE, fuel_type=cupy_core.cp.asarray([30, 2]),
+                     ffmc=90., bui=80., cheney_mf_override=8., gfl=np.array([np.nan, .3]),
+                     out_request=['sfc', 'tfc', 'hfi'])
+    with np.errstate(all='ignore'):
+        before = model.runFBP()
+        model.setParams({'fuel_type': np.array([14, 2])})
+        after = model.runFBP()
+    np.testing.assert_allclose([result[0] for result in before[:2]], [.53, .53])
+    assert np.isnan([result[0] for result in after]).all()
+    np.testing.assert_allclose([result[1] for result in after], [result[1] for result in before])
+
+
+def test_cupy_rechecks_wheat_membership_after_in_place_fuel_edits(cupy_core):
+    model = cupy_core.FBP()
+    model.initialize(**_BASE, fuel_type=cupy_core.cp.asarray([30, 31]), cheney_mf_override=8., ffmc=90., bui=80.,
+                     out_request=['hros', 'hfi', 'fire_type', 'sfc'])
+    live_fuel = model.fuel_type
+    with np.errstate(all='ignore'):
+        model.runFBP()
+        live_fuel[:] = cupy_core.cp.asarray([19, 32])
+        head, intensity, fire_type, load = model.runFBP()
+        live_fuel[1] = 19
+        cleared = model.runFBP()
+    assert head[0] == intensity[0] == fire_type[0] == load[0] == 0.
+    assert head[1] > 0. and intensity[1] > 0. and fire_type[1] == 1
+    np.testing.assert_allclose(load[1], .32)
+    np.testing.assert_array_equal(cleared, np.zeros((4, 2)))
+
+
+def test_cupy_accepts_masked_tile_without_visible_wheat(cupy_core):
+    model = cupy_core.FBP()
+    model.initialize(**_BASE, fuel_type=np.ma.array([30, 2], mask=[True, False]),
+                     ffmc=np.array([np.nan, 90.]), bui=80., out_request=['hros', 'fuel_type', 'fire_type'])
+    with np.errstate(all='ignore'):
+        head, fuel, fire_type = model.runFBP()
+    np.testing.assert_array_equal(fuel, [0, 2])
+    assert fire_type[0] == 0 and fire_type[1] > 0
+    assert not (head[0] > 0.) and head[1] > 0.
+
+
+@pytest.mark.parametrize('inject_head', [False, True])
+def test_cupy_includes_pending_fuel_edits_in_checked_weather_update(cupy_core, inject_head):
+    model = cupy_core.FBP()
+    model.initialize(**_BASE, fuel_type=cupy_core.cp.asarray([30, 31]), cheney_mf_override=8.,
+                     gfl=np.array([np.nan, .4]), out_request=['sfc', 'hfi'])
+    with np.errstate(all='ignore'):
+        model.runFBP()
+        model.fuel_type[0] = 14
+        update = {'ffmc': 90., 'bui': 80.}
+        if inject_head:
+            update['hros'] = 10.
+        model.setParams(update)
+        if inject_head:
+            np.testing.assert_array_equal(model.getParams(['hros'])[0], [10., 10.])
+        sfc, intensity = model.runFBP()
+    assert np.isnan(sfc[0]) and np.isnan(intensity[0])
+    np.testing.assert_allclose(sfc[1], .4)
+
+
+def test_cupy_rechecks_in_place_fuel_edits_before_staged_acceleration(cupy_core):
+    model = cupy_core.FBP(cupy_float_type=np.float64)
+    model.initialize(**_BASE, fuel_type=cupy_core.cp.asarray([30, 31]), cheney_mf_override=8., ffmc=90., bui=80.)
+    with np.errstate(all='ignore'):
+        model.runFBP()
+        model.fuel_type[0] = 2
+        model.setParams({'cfb': cupy_core.cp.asarray([.3, .3])})
+        model.calcAccelParam()
+    np.testing.assert_allclose(model.getParams(['accel'])[0], [.115 - 18.8 * .3**2.5 * np.exp(-8 * .3), .115])

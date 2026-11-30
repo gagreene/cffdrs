@@ -295,7 +295,8 @@ specified O-1 reference curve supplies an equivalent wind for the Cheney head
 and backing rates. This terrain method and the FBP open-fuel acceleration
 parameter have no wheat-specific calibration. CuPy supports the same wheat
 weather inputs on mixed rasters. Pass `return_array_as='cupy'` to CuPy's
-`initialize` to keep raster outputs on the GPU.
+`initialize` to keep raster outputs on the GPU. When changing fuel and its
+required weather together, pass both in one `setParams` call.
 
 ### Scalar example
 
