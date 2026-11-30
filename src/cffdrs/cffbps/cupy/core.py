@@ -19,7 +19,6 @@ __author__ = ['Gregory A. Greene']
 
 import os
 from typing import Union, Optional, Literal
-from operator import itemgetter
 from warnings import warn
 import numpy as np
 import rasterio as rio
@@ -723,10 +722,11 @@ class FBP:
             )
         )
 
-    def _checkArray(self) -> None:
+    def _checkArray(self, *, host_fuel: bool) -> None:
         """
         Check if any of the core input parameters are CuPy arrays and standardize reference shapes.
 
+        :param host_fuel: Whether the normalized fuel codes came from a host array.
         :return: None
         """
         input_list = [
@@ -737,22 +737,33 @@ class FBP:
         ]
         if self._wheat_mask is not None:
             input_list.extend((self.temp, self.rh, self.cheney_mf_override))
-            input_list = [value for value in input_list if not isinstance(value, cp.ndarray) or value.ndim]
+        arrays = [value for value in input_list if isinstance(value, (cp.ndarray, np.ndarray))]
+        if self._wheat_mask is not None:
+            arrays = [value for value in arrays if value.ndim]
+            required_shapes = {value.shape for value in arrays}
+        else:
+            host_arrays, device_arrays = [], []
+            for value in arrays:
+                if isinstance(value, np.ndarray) or (host_fuel and value is self.fuel_type):
+                    if value.ndim:
+                        host_arrays.append(value)
+                else:
+                    device_arrays.append(value)
+            required_shapes = {value.shape for value in device_arrays}
+            # Legacy host rasters can broadcast with device rasters. NumPy scalars do not set the grid shape.
+            arrays = device_arrays + host_arrays
+        if len(required_shapes) > 1:
+            raise ValueError(f'Array dimensions mismatch: {required_shapes}')
 
-        if any(isinstance(data, cp.ndarray) for data in input_list):
+        if arrays:
             self.return_array = True
-            array_indices = [i for i, data in enumerate(input_list) if isinstance(data, cp.ndarray)]
-            arrays = itemgetter(*array_indices)(input_list)
-            if isinstance(arrays, cp.ndarray):
-                arrays = [arrays]
-            shapes = {arr.shape for arr in arrays}
-            if len(shapes) > 1:
-                raise ValueError(f'Array dimensions mismatch: {shapes}')
-            first_array = arrays[0]
-            mask = cp.isnan(first_array)
-            self.ref_array = cp.where(mask,
-                                      cp.full_like(first_array, cp.nan, dtype=self.cupy_float_type),
-                                      cp.zeros_like(first_array, dtype=self.cupy_float_type))
+            shapes = {value.shape for value in arrays}
+            try:
+                shape = np.broadcast_shapes(*shapes)
+            except ValueError as err:
+                raise ValueError(f'Array dimensions mismatch: {shapes}') from err
+            mask = cp.broadcast_to(cp.isnan(_device_input(arrays[0])), shape)
+            self.ref_array = cp.where(mask, cp.nan, 0.).astype(self.cupy_float_type)
         else:
             self.return_array = False
             val = self.fuel_type
@@ -2127,6 +2138,7 @@ class FBP:
         self.initialized = False
         if fuel_type is None:
             raise ValueError('Missing required parameter: fuel_type')
+        host_fuel = isinstance(fuel_type, (np.ndarray, list, tuple))
         codes = _fuel_codes(fuel_type)
         cells = cp.isin(codes, cp.asarray(WHEAT_CODES))
         self._wheat_mask = cells if bool(cells.any()) else None
@@ -2149,10 +2161,6 @@ class FBP:
                 fuel_type = codes
         else:
             fuel_type = codes if codes.ndim else int(codes.item())
-        lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf = (
-            _device_input(value, self.cupy_float_type) if isinstance(value, np.ndarray) else value
-            for value in (lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf)
-        )
         self.fuel_type = fuel_type
         self.wx_date = wx_date
         self.lat = lat
@@ -2175,7 +2183,7 @@ class FBP:
         self.percentile_growth = percentile_growth
         self.return_array_as = return_array_as
 
-        self._checkArray()
+        self._checkArray(host_fuel=host_fuel)
         self._verifyInputs()
         self._fuel_snapshot = self.fuel_type.copy()
         self._running_fbp = False

@@ -214,3 +214,49 @@ def test_masked_grass_load_matches_after_initialization_and_update(cupy_core):
     np.testing.assert_allclose(expected[0], [np.nan, .6])
     for field, got, want in zip(fields, actual, expected, strict=True):
         np.testing.assert_array_equal(got, want, err_msg=field)
+
+
+@pytest.mark.parametrize('shape', [(), (1,), (1, 1), (2,), (1, 2), (2, 1)])
+def test_legacy_host_weather_broadcasts_against_device_fuels(cupy_core, shape):
+    cp = cupy_core.cp
+    fields = ['hfros', 'wsv', 'sfc', 'hfi']
+    inputs = dict(fuel_type=cp.asarray([[6, 2], [7, 14]]), wx_date=20230701, lat=55., long=-110.,
+                  elevation=500., slope=40., aspect=180., wd=270., ffmc=95., bui=100.,
+                  out_request=fields)
+    model, reference = (cupy_core.FBP() for _ in range(2))
+    host_ws = np.arange(np.prod(shape, dtype=int), dtype=np.float32).reshape(shape)
+    host_ws += 25.
+    model.initialize(**inputs, ws=host_ws)
+    reference.initialize(**inputs, ws=cp.asarray(np.broadcast_to(host_ws, (2, 2))))
+    with np.errstate(all='ignore'):
+        for field, got, want in zip(fields, model.runFBP(), reference.runFBP(), strict=True):
+            assert got.shape == (2, 2)
+            np.testing.assert_array_equal(got, want, err_msg=field)
+
+
+def test_zero_dimensional_host_weather_keeps_scalar_results(cupy_core):
+    model = cupy_core.FBP()
+    model.initialize(fuel_type=6, wx_date=20230701, lat=55., long=-110., elevation=500.,
+                     slope=40., aspect=180., wd=270., ffmc=95., bui=100., ws=np.array(25.))
+    with np.errstate(all='ignore'):
+        head, intensity, classification = model.runFBP()
+    assert isinstance(head, float) and head > 0.
+    assert isinstance(intensity, float) and intensity > 0.
+    assert isinstance(classification, int)
+
+
+@pytest.mark.parametrize('host_fuel', [np.array([6, 2]), np.array(['C6', 'C2']), np.array([6])])
+def test_legacy_host_fuels_broadcast_against_device_weather(cupy_core, host_fuel):
+    cp = cupy_core.cp
+    fields = ['hfros', 'wsv', 'sfc', 'hfi']
+    inputs = dict(wx_date=20230701, lat=55., long=-110., elevation=500., slope=40.,
+                  aspect=180., ws=cp.asarray([[20., 22.], [25., 27.]]), wd=270., ffmc=95.,
+                  bui=100., out_request=fields)
+    model, reference = (cupy_core.FBP() for _ in range(2))
+    model.initialize(**inputs, fuel_type=host_fuel)
+    device_fuel = cp.asarray([[6, 2], [6, 2]] if len(host_fuel) > 1 else [[6, 6], [6, 6]])
+    reference.initialize(**inputs, fuel_type=device_fuel)
+    with np.errstate(all='ignore'):
+        for field, got, want in zip(fields, model.runFBP(), reference.runFBP(), strict=True):
+            assert got.shape == (2, 2)
+            np.testing.assert_array_equal(got, want, err_msg=field)
