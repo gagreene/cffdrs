@@ -552,6 +552,12 @@ crate and 0.3.0 of the distribution are the breaking rename: the crate was `cffb
 per-cell d0/dj/fmc overrides. Its fuel field remains a code slice. Consumers of the
 old scalar/slice struct shape must adapt; `run_grid_fields` can select arbitrary fields.
 
+Rust 0.5.1 preserves the 0.5.0 `FbpInput` and `GridInput` struct layouts.
+Use `FbpInput::set_gc` and `FbpInput::gc` for scalar curing and `Field::Gc` for
+staged curing. The numeric `FbpInput::gcf` field emits a deprecation warning.
+`FbpInputWithOptions` and `GridInputWithOptions` accept optional wheat weather,
+fuel load and curing. The Rust binding uses those extended inputs.
+
 Choose `backend='python'` on the FBP instance for table calibration, Python
 result attributes, canopy lookup overrides, or block processing. The automatic
 wrapper rejects unsupported operations without switching or replaying.

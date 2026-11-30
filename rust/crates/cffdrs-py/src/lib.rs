@@ -5,7 +5,7 @@
 mod cffwis;
 mod fbp_grid;
 mod range_error;
-use cffdrs_fire::grid::{run_grid_with_threads, GridInput, PerCell};
+use cffdrs_fire::grid::{run_grid_with_options, GridInputWithOptions, PerCell};
 use fbp_grid::Snapshot;
 use numpy::{PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
@@ -149,7 +149,7 @@ fn run_fbp_grid<'py>(
         pct_dead_fir
     };
     // Arrays are per cell, scalars constant for every cell.
-    let input = GridInput {
+    let input = GridInputWithOptions {
         fuel_type: &fuel,
         lat: PerCell::Cells(&lat_s),
         long: PerCell::Cells(&long_s),
@@ -174,7 +174,7 @@ fn run_fbp_grid<'py>(
         fmc: None,
     };
     let grids = py
-        .detach(|| run_grid_with_threads(&input, threads))
+        .detach(|| run_grid_with_options(&input, threads))
         .map_err(|e| range_error::grid_error(py, &e, &[nrows, ncols]))?;
 
     let out = PyDict::new(py);

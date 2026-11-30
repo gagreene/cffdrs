@@ -1,7 +1,7 @@
 //! Inclusive ranges for caller-supplied FBP inputs.
 
 use super::field::Field;
-use super::grid::{GridInput, OwnedPerCell, PerCell};
+use super::grid::{GridInputWithOptions, OwnedPerCell, PerCell};
 use std::fmt;
 
 /// A non-NaN floating-point diagnostic value stored losslessly.
@@ -62,6 +62,15 @@ impl fmt::Display for InputRangeError {
 }
 
 impl std::error::Error for InputRangeError {}
+
+impl InputRangeError {
+    pub(crate) fn with_curing_name(mut self, name: &'static str) -> Self {
+        if self.input_name == Field::Gc.canonical_name() {
+            self.input_name = name;
+        }
+        self
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Rule(&'static str, f64, Option<f64>, f64);
@@ -154,9 +163,9 @@ pub(crate) fn check(
 }
 
 pub(crate) fn checked_grid<'a>(
-    input: &GridInput<'a>,
+    input: &GridInputWithOptions<'a>,
     corrections: &'a mut Vec<(usize, OwnedPerCell)>,
-) -> Result<GridInput<'a>, InputRangeError> {
+) -> Result<GridInputWithOptions<'a>, InputRangeError> {
     let mut checked = *input;
     let fields = [
         (Field::Lat, &mut checked.lat),

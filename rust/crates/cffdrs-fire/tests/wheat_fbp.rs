@@ -1,16 +1,18 @@
-use cffdrs_fire::cffbps::fbp::{run, try_run, FbpInput};
+use cffdrs_fire::cffbps::fbp::{
+    run_with_options as run, try_run_with_options as try_run, FbpInputWithOptions,
+};
 use cffdrs_fire::cffbps::fbp_grid::FbpGrid;
 use cffdrs_fire::cffbps::field::Field;
 use cffdrs_fire::cffbps::fuel::FuelType;
 use cffdrs_fire::cffbps::grid::{
-    run_grid, run_grid_fields, run_grid_with_threads, GridInput, NonModeled, PerCell,
+    run_grid_fields_with_options, run_grid_with_options, GridInputWithOptions, NonModeled, PerCell,
 };
 use cffdrs_fire::cffbps::stage::Stage;
 use cffdrs_fire::cffbps::state::CellState;
 
 // ---- helpers ----
-fn wheat_cell(fuel: i32) -> FbpInput {
-    let mut cell = FbpInput::new(fuel, 20_230_701);
+fn wheat_cell(fuel: i32) -> FbpInputWithOptions {
+    let mut cell = FbpInputWithOptions::new(fuel, 20_230_701);
     cell.ws = 20.0;
     cell.wd = 270.0;
     cell.slope_pct = 40.0;
@@ -20,8 +22,8 @@ fn wheat_cell(fuel: i32) -> FbpInput {
     cell
 }
 
-fn wheat_grid(fuel_type: &[i32]) -> GridInput<'_> {
-    GridInput {
+fn wheat_grid(fuel_type: &[i32]) -> GridInputWithOptions<'_> {
+    GridInputWithOptions {
         fuel_type,
         lat: 55.0.into(),
         long: (-110.0).into(),
@@ -48,14 +50,26 @@ fn wheat_grid(fuel_type: &[i32]) -> GridInput<'_> {
 }
 
 // ---- grid tests ----
+
+#[test]
+fn wheat_fuel_change_retains_the_remaining_stages_inputs() {
+    let input = wheat_grid(&[2]);
+    let mut grid = FbpGrid::new_with_options(&input, &[Field::FireType]).unwrap();
+    grid.plan(&[Stage::CalcHfi, Stage::CalcFireType], &[]);
+    grid.set_const(Field::Hros, 2.0).unwrap();
+    grid.run_stage(Stage::CalcHfi, 1).unwrap();
+    grid.set_fuel(&[30]).unwrap();
+    grid.run_stage(Stage::CalcFireType, 1).unwrap();
+    assert_eq!(grid.get(Field::FireType).unwrap(), [1.0]);
+}
 #[test]
 fn wheat_grid_convenience_and_selected_output_use_the_same_rates() {
     let codes: Vec<_> = [2, 14, 30, 31, 32, 19, 20, 29].repeat(600);
     let input = wheat_grid(&codes);
-    let serial = run_grid(&input).unwrap();
-    let threaded = run_grid_with_threads(&input, 2).unwrap();
-    let fields = run_grid_fields(&input, &[Field::Hfi], 2, NonModeled::Nan).unwrap();
-    let mut owned = FbpGrid::new(&input, &[Field::Hfi]).unwrap();
+    let serial = run_grid_with_options(&input, 1).unwrap();
+    let threaded = run_grid_with_options(&input, 2).unwrap();
+    let fields = run_grid_fields_with_options(&input, &[Field::Hfi], 2, NonModeled::Nan).unwrap();
+    let mut owned = FbpGrid::new_with_options(&input, &[Field::Hfi]).unwrap();
     owned.run_fused(2).unwrap();
     let owned_hfi = owned.get(Field::Hfi).unwrap();
     for (index, code) in codes.into_iter().enumerate() {
@@ -75,7 +89,7 @@ fn wheat_grid_convenience_and_selected_output_use_the_same_rates() {
 fn wheat_grid_rechecks_and_applies_fuel_and_weather_as_a_batch() {
     let mut input = wheat_grid(&[0, 14, 32]);
     input.ws = PerCell::Cells(&[f64::INFINITY, 20.0, 20.0]);
-    let mut grid = FbpGrid::new(&input, &[Field::Hfi, Field::Sfc]).unwrap();
+    let mut grid = FbpGrid::new_with_options(&input, &[Field::Hfi, Field::Sfc]).unwrap();
     assert!(grid.set_fuel(&[30, 14, 32]).is_err());
     grid.apply_inputs(Some(&[30, 14, 32]), &[(Field::Ws, Some(20.0.into()))])
         .unwrap();
@@ -100,7 +114,7 @@ fn wheat_grid_rechecks_and_applies_fuel_and_weather_as_a_batch() {
 fn wheat_grid_clears_stored_spread_only_in_transitioning_cells() {
     for constant in [false, true] {
         let input = wheat_grid(&[6, 30, 31]);
-        let mut grid = FbpGrid::new(&input, &[Field::Sros, Field::Cros]).unwrap();
+        let mut grid = FbpGrid::new_with_options(&input, &[Field::Sros, Field::Cros]).unwrap();
         for field in [Field::Sros, Field::Cros] {
             if constant {
                 grid.set_const(field, 10.0).unwrap();
@@ -147,7 +161,7 @@ fn wheat_codes_defaults_and_standalone_fuel_change() {
     assert!(supplied.hros < default.hros);
     assert_eq!(supplied.sfc.to_bits(), 0.35_f64.to_bits());
     let mut input = wheat_cell(14);
-    let mut state = CellState::from_input(&input);
+    let mut state = CellState::from_input_with_options(&input);
     state.set(Field::FuelType, 30.0);
     state.apply(Stage::CalcSfc);
     assert_eq!(state.get(Field::Sfc).to_bits(), 0.35_f64.to_bits());
@@ -161,7 +175,7 @@ fn wheat_scalar_stage_clears_spread_when_the_fuel_changes_model_family() {
         (6, 30, Field::Cros, Stage::CalcC6Cros),
         (30, 14, Field::Sros, Stage::CalcRos),
     ] {
-        let mut state = CellState::from_input(&wheat_cell(old));
+        let mut state = CellState::from_input_with_options(&wheat_cell(old));
         state.set(Field::Sros, 20.0);
         state.set(Field::Cros, 30.0);
         state.set(Field::FuelType, f64::from(new));
@@ -189,7 +203,7 @@ fn wheat_scalar_and_staged_match_source_fixture() {
         cell.cheney_mf_override = Some(numeric("mf"));
         cell.gc = Some(numeric("gcf"));
         let actual = run(&cell);
-        let mut state = CellState::from_input(&cell);
+        let mut state = CellState::from_input_with_options(&cell);
         for stage in Stage::ALL {
             state.apply(stage);
         }
@@ -231,7 +245,7 @@ fn wheat_zero_load_gates_injected_head_on_both_scalar_paths() {
     let result = run(&cell);
     assert_eq!(result.hros.to_bits(), 0.0_f64.to_bits());
     assert_eq!(result.hfi.to_bits(), 0.0_f64.to_bits());
-    let mut state = CellState::from_input(&cell);
+    let mut state = CellState::from_input_with_options(&cell);
     state.apply(Stage::CalcIsiRsiBe);
     state.apply(Stage::CalcRos);
     state.set(Field::Hros, 50.0);

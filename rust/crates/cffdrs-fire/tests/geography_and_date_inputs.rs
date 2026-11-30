@@ -7,6 +7,7 @@
 
 use cffdrs_fire::fbp::{is_valid_wx_date, run, FbpInput};
 
+#[allow(deprecated)]
 fn c6() -> FbpInput {
     FbpInput {
         lat: 55.0,
@@ -20,11 +21,8 @@ fn c6() -> FbpInput {
         bui: 76.0,
         pc: 50.0,
         pdf: 35.0,
-        gfl: Some(0.35),
-        gc: Some(80.0),
-        temp: None,
-        rh: None,
-        cheney_mf_override: None,
+        gfl: 0.35,
+        gcf: 80.0,
         percentile_growth: 50.0,
         d0_override: None,
         dj_override: None,

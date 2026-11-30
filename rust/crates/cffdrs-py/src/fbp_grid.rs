@@ -3,7 +3,7 @@
 use crate::range_error::{grid_error, input_range_error};
 use cffdrs_fire::fbp_grid::{FbpGrid as CoreGrid, ParamName, StageError};
 use cffdrs_fire::field::Field;
-use cffdrs_fire::grid::{GridInput, PerCell};
+use cffdrs_fire::grid::{GridInputWithOptions, PerCell};
 use cffdrs_fire::stage::Stage;
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyDeprecationWarning, PyRuntimeError, PyTypeError, PyValueError};
@@ -309,7 +309,7 @@ impl FbpGrid {
         }
         let grid = py
             .detach(|| {
-                let input = GridInput {
+                let input = GridInputWithOptions {
                     fuel_type: &fuel,
                     lat: inputs[0].1.per_cell(),
                     long: inputs[1].1.per_cell(),
@@ -333,7 +333,7 @@ impl FbpGrid {
                     dj: dj.as_ref().map(Snapshot::per_cell),
                     fmc: fmc.as_ref().map(Snapshot::per_cell),
                 };
-                let mut grid = CoreGrid::new(&input, &outputs)?;
+                let mut grid = CoreGrid::new_with_options(&input, &outputs)?;
                 grid.plan(&planned, &keep);
                 Ok::<_, cffdrs_fire::grid::GridError>(grid)
             })
@@ -462,10 +462,12 @@ fn field(py: Python<'_>, name: &str) -> PyResult<Field> {
     if name == "gcf" {
         warn_gcf(py)?;
     }
-    Field::from_name(name).ok_or_else(|| {
+    Field::from_name_with_weather(name).ok_or_else(|| {
         PyValueError::new_err(format!(
             "unknown field {name:?}; valid names: {}",
-            Field::ALL.map(Field::name).join(", ")
+            Field::ALL_WITH_WEATHER
+                .map(Field::canonical_name)
+                .join(", ")
         ))
     })
 }

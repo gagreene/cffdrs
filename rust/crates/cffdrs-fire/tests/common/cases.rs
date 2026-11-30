@@ -40,6 +40,7 @@ pub fn bits(x: f64) -> u64 {
 }
 
 /// Every run, in a fixed order: (fuel code, percentile, input).
+#[allow(deprecated)]
 pub fn cases() -> Vec<(i32, f64, FbpInput)> {
     let mut rng = Lcg(0x5eed_cafe_f00d_d00d);
     let mut out = Vec::new();
@@ -59,11 +60,8 @@ pub fn cases() -> Vec<(i32, f64, FbpInput)> {
                     bui: rng.range(0.0, 200.0),
                     pc: rng.range(0.0, 100.0),
                     pdf: rng.range(0.0, 100.0),
-                    gfl: Some(rng.range(0.1, 0.6)),
-                    gc: Some(rng.range(0.0, 100.0)),
-                    temp: None,
-                    rh: None,
-                    cheney_mf_override: None,
+                    gfl: rng.range(0.1, 0.6),
+                    gcf: rng.range(0.0, 100.0),
                     percentile_growth: percentile,
                     d0_override: None,
                     dj_override: None,
@@ -86,9 +84,9 @@ pub fn cases() -> Vec<(i32, f64, FbpInput)> {
                     9 => i.bui = f64::NAN,
                     10 => i.pc = f64::NAN,
                     11 => i.pdf = f64::NAN,
-                    12 => i.gfl = Some(f64::NAN),
-                    13 => i.gc = Some(f64::NAN),
-                    14 => i.gc = Some(0.0),
+                    12 => i.gfl = f64::NAN,
+                    13 => i.set_gc(f64::NAN),
+                    14 => i.set_gc(0.0),
                     15 => {
                         i.d0_override = Some(rng.range(100.0, 200.0));
                         i.dj_override = Some(rng.range(100.0, 250.0));

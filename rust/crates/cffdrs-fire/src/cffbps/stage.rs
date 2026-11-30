@@ -143,7 +143,8 @@ impl Stage {
     /// (`wx_date` for `calcFMC`, `percentile_growth` for
     /// `calcRosPercentileGrowth`). A field that is also in
     /// [`Stage::writes`] is kept where the stage does not replace it (for
-    /// example `cros` for fuels other than C-6).
+    /// example `cros` for fuels other than C-6). For grids that contain
+    /// Cheney grass or wheat, use [`Self::reads_with_weather`].
     #[must_use]
     pub const fn reads(self) -> &'static [Field] {
         use Field as F;
@@ -159,6 +160,62 @@ impl Stage {
                 F::DjOverride,
                 F::FmcOverride,
             ],
+            Stage::CalcIsiRsiBe => &[
+                F::FuelType,
+                F::Gc,
+                F::Isz,
+                F::Sf,
+                F::Slope,
+                F::AspectIn,
+                F::Pc,
+                F::Pdf,
+                F::Bui,
+                F::FF,
+                F::Wd,
+                F::Aspect,
+                F::Ws,
+            ],
+            Stage::CalcRos => &[F::Rsi, F::Brsi, F::Be, F::Bui, F::Sros, F::FuelType],
+            Stage::CalcSfc => &[F::FuelType, F::Ffmc, F::Bui, F::Pc, F::Gfl],
+            Stage::GetCbhCfl => &[F::FuelType, F::Cbh, F::Cfl],
+            Stage::CalcCsfi => &[F::FuelType, F::Cbh, F::Fmc],
+            Stage::CalcRso => &[F::Sfc, F::Csfi],
+            Stage::CalcC6BlendCfb => &[F::FuelType, F::Sros, F::Rso],
+            Stage::CalcC6BlendCfc => &[F::FuelType, F::C6BlendCfb, F::Cfl, F::Pc, F::Pdf],
+            Stage::CalcC6Cros => &[F::FuelType, F::C6BlendCfc, F::Isi, F::Fme, F::Cros],
+            // hros_growth_nan: kept, like hros, for fuels other than C-6
+            Stage::CalcC6Hros => &[
+                F::FuelType,
+                F::Sros,
+                F::Cros,
+                F::C6BlendCfb,
+                F::Hros,
+                F::HrosGrowthNan,
+            ],
+            Stage::CalcPercentileCfb => &[F::FuelType, F::Rso, F::Hros, F::Bros],
+            Stage::CalcRosPercentileGrowth => &[
+                F::FuelType,
+                F::PercentileCfb,
+                F::PercentileBrosCfb,
+                F::Wsv,
+                F::Hros,
+                F::Bros,
+            ],
+            Stage::CalcCfb => &[F::FuelType, F::Rso, F::Hros, F::HrosGrowthNan, F::Bros],
+            Stage::CalcAccelParam => &[F::FuelType, F::Cfb, F::Accel],
+            Stage::CalcFireType => &[F::FuelType, F::Cfb],
+            Stage::CalcCfc => &[F::FuelType, F::Cfb, F::Cfl, F::Pc, F::Pdf],
+            Stage::CalcTfc => &[F::Hros, F::Ffc, F::Wfc, F::Sfc, F::Cfc],
+            Stage::CalcHfi => &[F::Hros, F::Tfc],
+            Stage::CalcFireIntensityClass => &[F::Hfi],
+        }
+    }
+
+    /// Fields a stage may read when Cheney grass and wheat are present.
+    #[must_use]
+    pub const fn reads_with_weather(self) -> &'static [Field] {
+        use Field as F;
+        match self {
             Stage::CalcIsiRsiBe => &[
                 F::FuelType,
                 F::Gc,
@@ -192,35 +249,8 @@ impl Stage {
                 F::Rh,
                 F::CheneyMfOverride,
             ],
-            Stage::CalcSfc => &[F::FuelType, F::Ffmc, F::Bui, F::Pc, F::Gfl],
-            Stage::GetCbhCfl => &[F::FuelType, F::Cbh, F::Cfl],
-            Stage::CalcCsfi => &[F::FuelType, F::Cbh, F::Fmc],
             Stage::CalcRso => &[F::Sfc, F::Csfi, F::FuelType],
-            Stage::CalcC6BlendCfb => &[F::FuelType, F::Sros, F::Rso],
-            Stage::CalcC6BlendCfc => &[F::FuelType, F::C6BlendCfb, F::Cfl, F::Pc, F::Pdf],
-            Stage::CalcC6Cros => &[F::FuelType, F::C6BlendCfc, F::Isi, F::Fme, F::Cros],
-            // hros_growth_nan: kept, like hros, for fuels other than C-6
-            Stage::CalcC6Hros => &[
-                F::FuelType,
-                F::Sros,
-                F::Cros,
-                F::C6BlendCfb,
-                F::Hros,
-                F::HrosGrowthNan,
-            ],
-            Stage::CalcPercentileCfb => &[F::FuelType, F::Rso, F::Hros, F::Bros],
-            Stage::CalcRosPercentileGrowth => &[
-                F::FuelType,
-                F::PercentileCfb,
-                F::PercentileBrosCfb,
-                F::Wsv,
-                F::Hros,
-                F::Bros,
-            ],
-            Stage::CalcCfb => &[F::FuelType, F::Rso, F::Hros, F::HrosGrowthNan, F::Bros],
-            Stage::CalcAccelParam => &[F::FuelType, F::Cfb, F::Accel],
             Stage::CalcFireType => &[F::FuelType, F::Cfb, F::Hros],
-            Stage::CalcCfc => &[F::FuelType, F::Cfb, F::Cfl, F::Pc, F::Pdf],
             Stage::CalcTfc => &[F::Hros, F::Ffc, F::Wfc, F::Sfc, F::Cfc, F::FuelType, F::Gfl],
             Stage::CalcHfi => &[
                 F::Hros,
@@ -230,7 +260,7 @@ impl Stage {
                 F::Rh,
                 F::CheneyMfOverride,
             ],
-            Stage::CalcFireIntensityClass => &[F::Hfi],
+            _ => self.reads(),
         }
     }
 
@@ -486,8 +516,12 @@ mod tests {
     #[test]
     fn reads_and_writes_follow_the_reference_table() {
         for (stage, (name, reads, writes)) in Stage::ALL.iter().zip(REFERENCE) {
-            let got_reads: Vec<&str> = stage.reads().iter().map(|f| f.name()).collect();
-            let got_writes: Vec<&str> = stage.writes().iter().map(|f| f.name()).collect();
+            let got_reads: Vec<&str> = stage
+                .reads_with_weather()
+                .iter()
+                .map(|f| f.canonical_name())
+                .collect();
+            let got_writes: Vec<&str> = stage.writes().iter().map(|f| f.canonical_name()).collect();
             assert_eq!(got_reads, reads, "{name} reads");
             assert_eq!(got_writes, writes, "{name} writes");
         }
@@ -499,8 +533,12 @@ mod tests {
             assert!(!s.writes().is_empty(), "{s:?}");
             let w: HashSet<_> = s.writes().iter().collect();
             assert_eq!(w.len(), s.writes().len(), "{s:?} writes a field twice");
-            let r: HashSet<_> = s.reads().iter().collect();
-            assert_eq!(r.len(), s.reads().len(), "{s:?} reads a field twice");
+            let r: HashSet<_> = s.reads_with_weather().iter().collect();
+            assert_eq!(
+                r.len(),
+                s.reads_with_weather().len(),
+                "{s:?} reads a field twice"
+            );
         }
     }
 }

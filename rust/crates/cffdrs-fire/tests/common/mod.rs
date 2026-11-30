@@ -14,6 +14,7 @@ pub fn load_snapshot(file_name: &str) -> serde_json::Value {
 // One field per CSV column, so the length tracks the fixture schema. Not every
 // test binary that includes this module reads the CSV.
 #[allow(clippy::too_many_lines, dead_code)]
+#[allow(deprecated)]
 pub fn parse_inputs() -> HashMap<i64, FbpInput> {
     let text = std::fs::read_to_string(repo_path(
         "tests/cffbps/data/Inputs_for_Test_Cases_Wotton2009.csv",
@@ -94,11 +95,8 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
                 // defaults matching FBP.initialize's kwargs for blank columns
                 pc: num(&f, c_pc, 50.0),
                 pdf: num(&f, c_pdf, 35.0),
-                gfl: Some(num(&f, c_gfl, 0.35)),
-                gc: Some(num(&f, c_gc, 80.0)),
-                temp: None,
-                rh: None,
-                cheney_mf_override: None,
+                gfl: num(&f, c_gfl, 0.35),
+                gcf: num(&f, c_gc, 80.0),
                 percentile_growth: 50.0,
                 d0_override: {
                     let v = f[c_d0].trim();

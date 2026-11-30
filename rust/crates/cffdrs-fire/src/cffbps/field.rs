@@ -2,18 +2,19 @@
 //!
 //! [`Field`] names every value a [`Stage`](crate::cffbps::stage::Stage) reads or writes:
 //! the 54 outputs of [`FbpResult::named_values`](crate::cffbps::fbp::FbpResult::named_values)
-//! (in that order), then 16 input-only fields, then 9 internal fields that are
-//! not outputs. [`Field::name`] is the Python package's attribute name.
+//! (in that order), then 13 legacy input-only fields, 9 internal fields that
+//! are not outputs, and 3 wheat weather inputs. [`Field::canonical_name`] is
+//! the Python package's attribute name.
 
 /// One per-cell quantity of the FBP pipeline.
 ///
 /// The variants are the 54 outputs (in [`FbpResult::named_values`] order), the
-/// 16 input-only fields (`lat` .. `cheney_mf_override`; `wd_in` and `aspect_in` are the
+/// 13 legacy input-only fields (`lat` .. `aspect_in`; `wd_in` and `aspect_in` are the
 /// raw wind direction and aspect, `d0_override`, `dj_override` and `fmc_override`
 /// the explicit foliar moisture overrides) and 9 internal fields (`isz` .. `aspect`;
 /// `aspect` is the working, inverted aspect). `ws`, `wd`, `ffmc`, `bui` and
 /// `fuel_type` are inputs that are also outputs (their processed values; `wd`
-/// is the inverted wind direction).
+/// is the inverted wind direction). The final three fields are wheat weather inputs.
 ///
 /// The enum is `#[non_exhaustive]`: match it with a wildcard arm.
 ///
@@ -131,7 +132,7 @@ pub enum Field {
     Accel,
     /// `fuel_type`: fuel type code.
     FuelType,
-    // the 16 input-only fields
+    // the 13 legacy input-only fields
     /// `lat`: latitude, decimal degrees.
     Lat,
     /// `long`: magnitude of the longitude, decimal degrees.
@@ -159,12 +160,6 @@ pub enum Field {
     WdIn,
     /// `aspect_in`: aspect input as used (normalised), compass degrees.
     AspectIn,
-    /// `temp`: air temperature (°C) for wheat's AM60 moisture estimate.
-    Temp,
-    /// `rh`: relative humidity (%) for wheat's AM60 moisture estimate.
-    Rh,
-    /// `cheney_mf_override`: measured wheat dead-fuel moisture (%).
-    CheneyMfOverride,
     // the 9 internal fields
     /// `isz`: ISI at zero wind and slope.
     Isz,
@@ -186,6 +181,12 @@ pub enum Field {
     /// `aspect`: aspect inverted by 180 degrees (the input until
     /// `invertWindAspect` runs), compass degrees.
     Aspect,
+    /// `temp`: air temperature (°C) for wheat's AM60 moisture estimate.
+    Temp,
+    /// `rh`: relative humidity (%) for wheat's AM60 moisture estimate.
+    Rh,
+    /// `cheney_mf_override`: measured wheat dead-fuel moisture (%).
+    CheneyMfOverride,
 }
 
 impl Field {
@@ -194,10 +195,11 @@ impl Field {
     #[allow(deprecated)]
     pub const Gc: Self = Self::Gcf;
 
-    /// Number of fields.
-    pub const COUNT: usize = 79;
+    /// Number of fields in the field table published in Rust crate 0.5.0.
+    pub const COUNT: usize = 76;
 
-    /// Every field, in declaration order (outputs, input-only, internal).
+    /// Fields in the order published in Rust crate 0.5.0. Use
+    /// [`Self::ALL_WITH_WEATHER`] to include the added wheat weather fields.
     pub const ALL: [Field; Field::COUNT] = [
         Field::Ws,
         Field::Wd,
@@ -266,9 +268,6 @@ impl Field {
         Field::FmcOverride,
         Field::WdIn,
         Field::AspectIn,
-        Field::Temp,
-        Field::Rh,
-        Field::CheneyMfOverride,
         Field::Isz,
         Field::Brsi,
         Field::C6BlendCfb,
@@ -280,20 +279,57 @@ impl Field {
         Field::Aspect,
     ];
 
+    /// Number of fields including wheat weather.
+    pub const COUNT_WITH_WEATHER: usize = Self::COUNT + 3;
+
+    /// All fields, in declaration order, including wheat weather.
+    pub const ALL_WITH_WEATHER: [Field; Self::COUNT_WITH_WEATHER] = {
+        let mut fields = [Self::Ws; Self::COUNT_WITH_WEATHER];
+        let mut i = 0;
+        while i < Self::COUNT {
+            fields[i] = Self::ALL[i];
+            i += 1;
+        }
+        fields[Self::Temp.index()] = Self::Temp;
+        fields[Self::Rh.index()] = Self::Rh;
+        fields[Self::CheneyMfOverride.index()] = Self::CheneyMfOverride;
+        fields
+    };
+
     /// Number of output fields (the first 54 variants).
     const OUTPUTS: usize = 54;
 
-    /// The field with this Python name; `None` for an unknown name. Names are
-    /// case sensitive (`"fF"`, not `"ff"`).
+    /// The current model name for this field, including `gc` for grass curing.
+    #[must_use]
+    pub const fn canonical_name(self) -> &'static str {
+        match self {
+            Self::Gc => "gc",
+            _ => self.name(),
+        }
+    }
+
+    /// Look up a field in [`Self::ALL`]. Names are case sensitive, and grass
+    /// curing accepts both `"gc"` and `"gcf"`.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Field> {
-        if name == "gcf" {
+        if name == "gc" {
             return Some(Self::Gc);
         }
         Field::ALL.into_iter().find(|f| f.name() == name)
     }
 
-    /// Position of this field in [`Field::ALL`].
+    /// Look up a field in [`Self::ALL_WITH_WEATHER`].
+    #[must_use]
+    pub fn from_name_with_weather(name: &str) -> Option<Field> {
+        Self::from_name(name).or_else(|| {
+            Self::ALL_WITH_WEATHER[Self::COUNT..]
+                .iter()
+                .copied()
+                .find(|field| field.name() == name)
+        })
+    }
+
+    /// Position of this field in [`Field::ALL_WITH_WEATHER`].
     #[must_use]
     pub(crate) const fn index(self) -> usize {
         self as usize
@@ -306,8 +342,8 @@ impl Field {
         self.index() < Field::OUTPUTS
     }
 
-    /// The Python package's name for this field (`"fF"`, `"fW"`,
-    /// `"fire_type"`, `"bfw"`, `"wd_in"`, ...).
+    /// The field name as published in the Rust API. Grass curing is
+    /// `"gcf"`; use [`Self::canonical_name`] for the current name `"gc"`.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -372,7 +408,7 @@ impl Field {
             Field::Pc => "pc",
             Field::Pdf => "pdf",
             Field::Gfl => "gfl",
-            Field::Gc => "gc",
+            Field::Gc => "gcf",
             Field::D0Override => "d0_override",
             Field::DjOverride => "dj_override",
             Field::FmcOverride => "fmc_override",
@@ -438,7 +474,8 @@ mod tests {
     use std::collections::HashSet;
 
     /// The 79 field names of the stage and field reference, in its order: the
-    /// 54 outputs, the 16 input-only fields, the 9 internal fields. Typed
+    /// 54 outputs, the 13 legacy inputs, the 9 internal fields, and the
+    /// 3 wheat weather inputs. Typed
     /// independently of `Field::name` so a typo in either is caught.
     const REFERENCE_NAMES: [&str; 79] = [
         "ws",
@@ -509,9 +546,6 @@ mod tests {
         "fmc_override",
         "wd_in",
         "aspect_in",
-        "temp",
-        "rh",
-        "cheney_mf_override",
         // internal
         "isz",
         "brsi",
@@ -522,22 +556,35 @@ mod tests {
         "bros_cfb",
         "hros_growth_nan",
         "aspect",
+        "temp",
+        "rh",
+        "cheney_mf_override",
     ];
 
     // ---- other tests ----
     #[test]
     fn all_has_79_unique_fields_with_unique_names() {
-        assert_eq!(Field::ALL.len(), Field::COUNT);
-        assert_eq!(Field::COUNT, 79);
-        let unique: HashSet<Field> = Field::ALL.iter().copied().collect();
-        assert_eq!(unique.len(), 79, "duplicate field in Field::ALL");
-        let names: HashSet<&str> = Field::ALL.iter().map(|f| f.name()).collect();
+        assert_eq!(Field::ALL_WITH_WEATHER.len(), Field::COUNT_WITH_WEATHER);
+        assert_eq!(Field::COUNT_WITH_WEATHER, 79);
+        let unique: HashSet<Field> = Field::ALL_WITH_WEATHER.into_iter().collect();
+        assert_eq!(
+            unique.len(),
+            79,
+            "duplicate field in Field::ALL_WITH_WEATHER"
+        );
+        let names: HashSet<&str> = Field::ALL_WITH_WEATHER
+            .into_iter()
+            .map(Field::canonical_name)
+            .collect();
         assert_eq!(names.len(), 79, "duplicate field name");
     }
 
     #[test]
     fn names_follow_the_reference_order() {
-        let names: Vec<&str> = Field::ALL.iter().map(|f| f.name()).collect();
+        let names: Vec<&str> = Field::ALL_WITH_WEATHER
+            .into_iter()
+            .map(Field::canonical_name)
+            .collect();
         assert_eq!(names, REFERENCE_NAMES);
     }
 
@@ -559,8 +606,13 @@ mod tests {
 
     #[test]
     fn from_name_round_trips() {
-        for f in Field::ALL {
-            assert_eq!(Field::from_name(f.name()), Some(f), "{f:?}");
+        for f in Field::ALL_WITH_WEATHER {
+            assert_eq!(Field::from_name_with_weather(f.name()), Some(f), "{f:?}");
+            assert_eq!(
+                Field::from_name_with_weather(f.canonical_name()),
+                Some(f),
+                "{f:?}"
+            );
         }
         assert_eq!(Field::from_name("nope"), None);
         assert_eq!(Field::from_name("f_f"), None, "the Python name is fF");
@@ -568,9 +620,9 @@ mod tests {
 
     #[test]
     fn template_values_follow_the_python_initialize() {
-        for f in Field::ALL {
+        for f in Field::ALL_WITH_WEATHER {
             let t = f.template_value();
-            match f.name() {
+            match f.canonical_name() {
                 // ffc / wfc / sfc, then the inputs (and wd / aspect, which
                 // read as their input until invertWindAspect runs): missing
                 "ffc" | "wfc" | "sfc" | "ws" | "wd" | "ffmc" | "bui" | "fuel_type" | "lat"

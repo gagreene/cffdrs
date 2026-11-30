@@ -2,7 +2,7 @@
 //! inputs left missing (NaN) so that forgetting one propagates instead of
 //! silently defaulting.
 
-use cffdrs_fire::fbp::{run, try_run, FbpInput};
+use cffdrs_fire::fbp::{run, try_run, FbpInput, FbpInputWithOptions};
 use cffdrs_fire::field::Field;
 
 // ---- input defaults tests ----
@@ -14,8 +14,8 @@ fn new_has_the_python_initialize_defaults() {
     assert_eq!(input.wx_date, 20_230_615);
     assert_eq!(input.pc, 50.0);
     assert_eq!(input.pdf, 35.0);
-    assert_eq!(input.gfl, None);
-    assert_eq!(input.gc, None);
+    assert_eq!(input.gfl, 0.35);
+    assert_eq!(input.gc(), 80.0);
     assert_eq!(input.percentile_growth, 50.0);
     assert_eq!(input.d0_override, None);
     assert_eq!(input.dj_override, None);
@@ -34,6 +34,13 @@ fn new_has_the_python_initialize_defaults() {
     ] {
         assert!(v.is_nan(), "{name} should start missing (NaN), got {v}");
     }
+}
+
+#[test]
+fn optional_input_uses_fuel_specific_defaults() {
+    let input = FbpInputWithOptions::new(30, 20_230_615);
+    assert_eq!(input.gfl, None);
+    assert_eq!(input.gc, None);
 }
 
 #[test]
@@ -57,14 +64,15 @@ fn old_curing_field_and_typed_name_are_compatible() {
     input.wd = 270.0;
     input.ffmc = 90.0;
     input.bui = 80.0;
-    input.gcf = Some(60.0);
+    input.gcf = 60.0;
     let previous = try_run(&input).unwrap().hros;
-    input.gc = Some(60.0);
-    input.gcf = Some(80.0);
+    input.gcf = 80.0;
+    input.set_gc(60.0);
+    assert_eq!(input.gc(), 60.0);
     assert_eq!(try_run(&input).unwrap().hros, previous);
     assert_eq!(Field::Gcf, Field::Gc);
     assert!(matches!(Field::Gc, Gcf));
     assert!(!matches!(Field::Ffmc, Gcf));
     assert_eq!(Field::from_name("gcf"), Some(Field::Gc));
-    assert_eq!(Field::Gc.name(), "gc");
+    assert_eq!(Field::Gc.canonical_name(), "gc");
 }

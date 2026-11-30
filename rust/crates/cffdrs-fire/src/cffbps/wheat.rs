@@ -3,7 +3,7 @@
 //! Derived from `ConPyro` b388db795b654c7ade80cf3ed342eb6e976ede67.
 //! Copyright (c) 2026 Gregory A. Greene. MIT license, see LICENSE.
 
-use super::fbp::{FbpInput, FbpResult};
+use super::fbp::{FbpInputWithOptions, FbpResult};
 use super::fuel::FuelType;
 use super::slope_wind::calc_sf;
 use super::stage::Stage;
@@ -153,8 +153,8 @@ pub(super) fn resolve_moisture(temp: f64, rh: f64, measured: f64) -> f64 {
     }
 }
 
-pub(super) fn run(input: &FbpInput) -> FbpResult {
-    let mut state = CellState::from_input(input);
+pub(super) fn run(input: &FbpInputWithOptions) -> FbpResult {
+    let mut state = CellState::from_input_with_options(input);
     for stage in Stage::ALL {
         state.apply(stage);
     }

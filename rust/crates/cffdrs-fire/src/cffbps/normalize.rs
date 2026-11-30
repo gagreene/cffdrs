@@ -1,6 +1,6 @@
 //! Input normalization — `inputs._verify_inputs` plus `invert_wind_aspect`.
 
-use super::fbp::FbpInput;
+use super::fbp::FbpInputWithOptions;
 use super::field::Field;
 use super::fuel::FuelType;
 
@@ -58,7 +58,7 @@ pub(crate) fn invert_wind_aspect(wd: f64, aspect: f64) -> (f64, f64) {
 }
 
 /// `inputs._verify_inputs` normalization.
-pub(crate) fn normalize(input: &FbpInput) -> Normalized {
+pub(crate) fn normalize(input: &FbpInputWithOptions) -> Normalized {
     // `where(x < 0, 0, x)` / `clip(x, 0, None)` semantics: negatives clamp
     // to 0 but NaN PASSES THROUGH (NaN < 0 is false) — nodata weather must
     // surface as NaN behaviour, not as calm wind. f64::max would launder
@@ -82,7 +82,7 @@ pub(crate) fn normalize(input: &FbpInput) -> Normalized {
     let pdf = clamp0(input.pdf);
     let fuel = FuelType::from_code(input.fuel_type);
     let gfl = grass_input(Field::Gfl, input.gfl, fuel);
-    let gc = grass_input(Field::Gc, input.grass_curing(), fuel);
+    let gc = grass_input(Field::Gc, input.gc, fuel);
     Normalized {
         slope,
         aspect,
@@ -133,7 +133,7 @@ pub(crate) fn normalize_input(field: Field, value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fbp::FbpInput;
+    use super::super::fbp::FbpInputWithOptions;
     use super::super::field::Field;
     use super::{invert_wind_aspect, normalize, normalize_input};
 
@@ -172,7 +172,7 @@ mod tests {
         ];
         let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
         for v in values {
-            let mut input = FbpInput::new(2, 20_230_615);
+            let mut input = FbpInputWithOptions::new(2, 20_230_615);
             (input.slope_pct, input.aspect_deg, input.ws, input.wd) = (v, v, v, v);
             (input.ffmc, input.bui, input.pc, input.pdf) = (v, v, v, v);
             (input.gfl, input.gc, input.long, input.lat) = (Some(v), Some(v), v, v);

@@ -21,9 +21,11 @@ use super::state::CellState;
 /// Scalar inputs for one cell, matching `FBP.initialize` in the Python
 /// package. NaN in any numeric field means a missing/masked value and
 /// propagates to the dependent outputs.
+///
+/// Use [`FbpInputWithOptions`] for fuel-specific defaults or wheat weather.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FbpInput {
-    /// CFFBPS numeric fuel code (1..18 modeled; 19 non-fuel; 20 water).
+    /// CFFBPS numeric fuel code (1..=18 and 30..=32 modeled; 19 non-fuel; 20 water).
     pub fuel_type: i32,
     /// Date as YYYYMMDD (drives day-of-year and foliar moisture).
     pub wx_date: i64,
@@ -49,19 +51,13 @@ pub struct FbpInput {
     pub pc: f64,
     /// Percent dead fir (M-3/M-4).
     pub pdf: f64,
-    /// Grass fuel load, kg/m^2. None selects the fuel's default.
-    pub gfl: Option<f64>,
-    /// Grass curing factor, percent. None selects the fuel's default.
-    pub gc: Option<f64>,
-    /// Previous name for grass curing. Used when `gc` is `None`.
-    #[deprecated(note = "Use gc instead. gcf will be removed in the next release.")]
-    pub gcf: Option<f64>,
-    /// Air temperature (°C) for wheat's AM60 moisture estimate.
-    pub temp: Option<f64>,
-    /// Relative humidity (%) for wheat's AM60 moisture estimate.
-    pub rh: Option<f64>,
-    /// Measured standing dead-fuel moisture (%) for wheat, preferred over AM60.
-    pub cheney_mf_override: Option<f64>,
+    /// Grass fuel load, kg/m^2 (O-1a/b).
+    pub gfl: f64,
+    /// Grass curing factor, percent (O-1a/b).
+    #[deprecated(
+        note = "Use gc()/set_gc() or FbpInputWithOptions::gc. gcf will be removed in the next release."
+    )]
+    pub gcf: f64,
     /// Percentile growth: a percentile (0-100) of the ROS distribution, not a
     /// percent change; 50 is the exact no-op. Values outside (0.001, 99.999)
     /// are capped; NaN propagates. See `percentile` for the model.
@@ -85,13 +81,15 @@ pub struct FbpInput {
 }
 
 impl FbpInput {
+    /// Grass curing, in percent.
+    #[must_use]
     #[allow(deprecated)]
-    pub(crate) fn grass_curing(&self) -> Option<f64> {
-        self.gc.or(self.gcf)
+    pub fn gc(&self) -> f64 {
+        self.gcf
     }
 
     /// A cell with the Python package's `initialize` defaults: `pc` 50, `pdf` 35,
-    /// `gfl` 0.35, `gc` 80, `percentile_growth` 50, no overrides. The environment
+    /// `gfl` 0.35, grass curing 80, `percentile_growth` 50, no overrides. The environment
     /// inputs (`lat`, `long`, `elevation`, `slope_pct`, `aspect_deg`, `ws`, `wd`,
     /// `ffmc`, `bui`) start as NaN, i.e. missing, and must be set by the caller.
     ///
@@ -130,17 +128,126 @@ impl FbpInput {
             bui: f64::NAN,
             pc: 50.0,
             pdf: 35.0,
-            gfl: None,
-            gc: None,
-            gcf: None,
-            temp: None,
-            rh: None,
-            cheney_mf_override: None,
+            gfl: 0.35,
+            gcf: 80.0,
             percentile_growth: 50.0,
             d0_override: None,
             dj_override: None,
             fmc_override: None,
             hros_override: None,
+        }
+    }
+
+    /// Set grass curing, in percent.
+    #[allow(deprecated)]
+    pub fn set_gc(&mut self, gc: f64) {
+        self.gcf = gc;
+    }
+}
+
+/// Scalar inputs with optional grass and wheat parameters.
+///
+/// Unlike the legacy scalar input, this type can defer grass fuel load and
+/// curing to the defaults for the selected fuel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FbpInputWithOptions {
+    /// CFFBPS numeric fuel code (1..=18 and 30..=32 modeled; 19 non-fuel; 20 water).
+    pub fuel_type: i32,
+    /// Date as YYYYMMDD (drives day-of-year and foliar moisture).
+    pub wx_date: i64,
+    /// Latitude, decimal degrees (north positive); drives foliar moisture.
+    pub lat: f64,
+    /// Longitude, decimal degrees (west negative); only its magnitude is used.
+    pub long: f64,
+    /// Elevation above sea level, metres; drives foliar moisture.
+    pub elevation: f64,
+    /// Ground slope in percent.
+    pub slope_pct: f64,
+    /// Aspect (downhill direction), compass degrees.
+    pub aspect_deg: f64,
+    /// 10-m open wind speed, km/h.
+    pub ws: f64,
+    /// Wind direction, compass degrees.
+    pub wd: f64,
+    /// Fine Fuel Moisture Code (dimensionless, 0-101).
+    pub ffmc: f64,
+    /// Buildup Index (dimensionless, >= 0).
+    pub bui: f64,
+    /// Percent conifer (M-1/M-2).
+    pub pc: f64,
+    /// Percent dead fir (M-3/M-4).
+    pub pdf: f64,
+    /// Grass fuel load, kg/m^2. None selects the fuel's default.
+    pub gfl: Option<f64>,
+    /// Grass curing factor, percent. None selects the fuel's default.
+    pub gc: Option<f64>,
+    /// Air temperature (°C) for wheat's AM60 moisture estimate.
+    pub temp: Option<f64>,
+    /// Relative humidity (%) for wheat's AM60 moisture estimate.
+    pub rh: Option<f64>,
+    /// Measured standing dead-fuel moisture (%) for wheat, preferred over AM60.
+    pub cheney_mf_override: Option<f64>,
+    /// Percentile growth: a percentile (0-100) of the ROS distribution, not a
+    /// percent change; 50 is the exact no-op. Values outside (0.001, 99.999)
+    /// are capped; NaN propagates. See `percentile` for the model.
+    pub percentile_growth: f64,
+    /// Optional caller-supplied Julian date of minimum foliar moisture
+    /// (`initialize(d0=...)`); derived from latitude/elevation when None.
+    pub d0_override: Option<f64>,
+    /// Optional caller-supplied Julian date (`initialize(dj=...)`); derived
+    /// from `wx_date` when None.
+    pub dj_override: Option<f64>,
+    /// Optional caller-supplied foliar moisture content, % (`initialize(fmc=...)`);
+    /// derived from the number of days from `d0` when None. It replaces only the
+    /// derived fmc: latn/d0/dj/nd stay calculated, the fme follows the given fmc
+    /// (so the C-6 crown ROS uses it), and the output fmc is the given value. NaN
+    /// is a missing value.
+    pub fmc_override: Option<f64>,
+    /// Injected head ROS (`setParams({'hros': ...})` after calcROS): replaces
+    /// hros before calcCSFI onward; bros and sros keep their computed values,
+    /// so the C-6 blend (which reads sros) can overwrite the injected value.
+    pub hros_override: Option<f64>,
+}
+
+impl FbpInputWithOptions {
+    /// Create a cell with fuel-specific fuel load and curing defaults.
+    /// Weather and terrain inputs start missing.
+    #[must_use]
+    pub fn new(fuel_type: i32, wx_date: i64) -> Self {
+        Self {
+            gfl: None,
+            gc: None,
+            ..Self::from(&FbpInput::new(fuel_type, wx_date))
+        }
+    }
+}
+
+impl From<&FbpInput> for FbpInputWithOptions {
+    fn from(input: &FbpInput) -> Self {
+        Self {
+            fuel_type: input.fuel_type,
+            wx_date: input.wx_date,
+            lat: input.lat,
+            long: input.long,
+            elevation: input.elevation,
+            slope_pct: input.slope_pct,
+            aspect_deg: input.aspect_deg,
+            ws: input.ws,
+            wd: input.wd,
+            ffmc: input.ffmc,
+            bui: input.bui,
+            pc: input.pc,
+            pdf: input.pdf,
+            gfl: Some(input.gfl),
+            gc: Some(input.gc()),
+            temp: None,
+            rh: None,
+            cheney_mf_override: None,
+            percentile_growth: input.percentile_growth,
+            d0_override: input.d0_override,
+            dj_override: input.dj_override,
+            fmc_override: input.fmc_override,
+            hros_override: input.hros_override,
         }
     }
 }
@@ -388,7 +495,10 @@ impl FbpResult {
 /// ```
 /// use cffdrs_fire::fbp::{run, FbpInput};
 ///
+/// # #[allow(deprecated)]
 /// let input = FbpInput {
+///     fuel_type: 2, // C-2 boreal spruce
+///     wx_date: 20_230_615,
 ///     lat: 52.0,
 ///     long: -115.0,
 ///     elevation: 800.0,
@@ -400,17 +510,13 @@ impl FbpResult {
 ///     bui: 80.0,
 ///     pc: 0.0,
 ///     pdf: 0.0,
-///     gfl: Some(0.0),
-///     gc: Some(0.0),
-///     temp: None,
-///     rh: None,
-///     cheney_mf_override: None,
+///     gfl: 0.0,
+///     gcf: 0.0,
 ///     percentile_growth: 50.0,
 ///     d0_override: None,
 ///     dj_override: None,
 ///     fmc_override: None,
 ///     hros_override: None,
-///     ..FbpInput::new(2, 20_230_615)
 /// };
 /// let result = run(&input);
 /// assert!(result.hros > 0.0);
@@ -424,7 +530,7 @@ impl FbpResult {
 /// the stages one at a time.
 #[must_use]
 pub fn run(input: &FbpInput) -> FbpResult {
-    run_fused(input)
+    run_fused(&input.into())
 }
 
 /// The scalar pass as one straight-line body. The stage composition was measured
@@ -432,7 +538,7 @@ pub fn run(input: &FbpInput) -> FbpResult {
 /// fused form; `fused_run_equals_stage_composition` keeps the two identical.
 // One straight-line pass that mirrors the Python `FBP` pipeline stage by stage.
 #[allow(clippy::too_many_lines)]
-pub(crate) fn run_fused(input: &FbpInput) -> FbpResult {
+pub(crate) fn run_fused(input: &FbpInputWithOptions) -> FbpResult {
     use super::behavior::{calc_fire_intensity_class, calc_fire_type, calc_hfi};
     use super::consumption::{calc_cfc, calc_sfc, calc_tfc, without_spread, SurfaceFuel};
     use super::crown::{calc_csfi, calc_rso, cfb_from_ros, directional_cfb, final_cfb};
@@ -652,12 +758,30 @@ pub(crate) fn run_stages(input: &FbpInput) -> FbpResult {
 #[path = "../../tests/common/cases.rs"]
 mod cases;
 
+/// Run the scalar solver with optional wheat weather, fuel load and curing.
+#[must_use]
+pub fn run_with_options(input: &FbpInputWithOptions) -> FbpResult {
+    run_fused(input)
+}
+
 /// Run the scalar solver after checking caller-supplied FBP ranges.
 ///
 /// # Errors
 ///
 /// Returns the first field with invalid values in an eligible cell.
 pub fn try_run(input: &FbpInput) -> Result<FbpResult, super::input_range::InputRangeError> {
+    try_run_with_options(&input.into())
+        .map_err(|error| error.with_curing_name(super::field::Field::Gc.name()))
+}
+
+/// Check input ranges and run the scalar solver with optional wheat inputs.
+///
+/// # Errors
+///
+/// Returns the first field with invalid values in an eligible cell.
+pub fn try_run_with_options(
+    input: &FbpInputWithOptions,
+) -> Result<FbpResult, super::input_range::InputRangeError> {
     use super::{field::Field, grid::PerCell, input_range::check};
     let mut input = input.clone();
     for (field, value) in [
@@ -676,7 +800,6 @@ pub fn try_run(input: &FbpInput) -> Result<FbpResult, super::input_range::InputR
             *value = adjusted.at(0);
         }
     }
-    input.gc = input.grass_curing();
     for (field, value) in [(Field::Gfl, &mut input.gfl), (Field::Gc, &mut input.gc)] {
         if let Some(cell) = value {
             if let Some(adjusted) = check(field, PerCell::Const(*cell), &[input.fuel_type])? {
@@ -684,7 +807,7 @@ pub fn try_run(input: &FbpInput) -> Result<FbpResult, super::input_range::InputR
             }
         }
     }
-    Ok(run(&input))
+    Ok(run_with_options(&input))
 }
 
 #[cfg(test)]
@@ -756,7 +879,7 @@ mod tests {
     #[test]
     fn fused_run_equals_stage_composition() {
         for (n, (fuel, percentile, input)) in cases::cases().iter().enumerate() {
-            let fused = run_fused(input).named_values();
+            let fused = run(input).named_values();
             let staged = run_stages(input).named_values();
             for ((name, a), (_, b)) in fused.iter().zip(staged.iter()) {
                 assert!(

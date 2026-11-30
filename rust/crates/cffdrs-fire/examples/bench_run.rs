@@ -13,6 +13,7 @@ use cffdrs_fire::fbp::{run, FbpInput};
 use std::hint::black_box;
 use std::time::Instant;
 
+#[allow(deprecated)]
 fn main() {
     const CELLS: usize = 200_000;
     const REPEATS: usize = 9;
@@ -36,11 +37,8 @@ fn main() {
             bui: 150.0 * unit(),
             pc: 100.0 * unit(),
             pdf: 100.0 * unit(),
-            gfl: Some(0.35),
-            gc: Some(100.0 * unit()),
-            temp: None,
-            rh: None,
-            cheney_mf_override: None,
+            gfl: 0.35,
+            gcf: 100.0 * unit(),
             percentile_growth: if k % 2 == 0 { 50.0 } else { 90.0 },
             d0_override: None,
             dj_override: None,

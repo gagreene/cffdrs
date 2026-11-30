@@ -12,7 +12,7 @@
 use super::behavior::{calc_fire_intensity_class, calc_fire_type, calc_hfi};
 use super::consumption::{calc_cfc, calc_sfc, calc_tfc, without_spread, SurfaceFuel};
 use super::crown::{calc_csfi, calc_rso, cfb_from_ros, directional_cfb, final_cfb};
-use super::fbp::{FbpInput, FbpResult};
+use super::fbp::{FbpInput, FbpInputWithOptions, FbpResult};
 use super::field::Field;
 use super::foliar_moisture::{calc_foliar_moisture, FoliarMoisture};
 use super::fuel::{CrownFuel, FuelType, RosParams};
@@ -53,7 +53,7 @@ pub struct StageParams {
 /// spread rates when moving between wheat and other fuels.
 #[derive(Clone, Debug)]
 pub struct CellState {
-    values: [f64; Field::COUNT],
+    values: [f64; Field::COUNT_WITH_WEATHER],
     ft: FuelType,
     params: StageParams,
     /// `FbpInput::hros_override`: `calcROS` replaces its head ROS with it.
@@ -455,6 +455,12 @@ impl CellState {
     /// `invertWindAspect` runs). `hros_override` replaces `calcROS`'s head ROS, as in [`FbpInput`].
     #[must_use]
     pub fn from_input(input: &FbpInput) -> Self {
+        Self::from_input_with_options(&input.into())
+    }
+
+    /// Create state from inputs that can use fuel-specific defaults and wheat weather.
+    #[must_use]
+    pub fn from_input_with_options(input: &FbpInputWithOptions) -> Self {
         let mut s = Self::template(
             input.fuel_type,
             StageParams {
@@ -597,8 +603,8 @@ impl CellState {
     /// [`Field::D0Override`] / [`Field::DjOverride`] / [`Field::FmcOverride`].
     #[must_use]
     pub fn template(fuel_type: i32, params: StageParams) -> Self {
-        let mut values = [0.0; Field::COUNT];
-        for f in Field::ALL {
+        let mut values = [0.0; Field::COUNT_WITH_WEATHER];
+        for f in Field::ALL_WITH_WEATHER {
             values[f.index()] = f.template_value();
         }
         let mut s = Self {
@@ -634,12 +640,12 @@ mod tests {
     #[test]
     fn get_returns_what_set_stored() {
         let mut s = CellState::template(2, params());
-        for (k, f) in Field::ALL.into_iter().enumerate() {
+        for (k, f) in Field::ALL_WITH_WEATHER.into_iter().enumerate() {
             if f != Field::FuelType {
                 s.set(f, f64::from(u32::try_from(k).unwrap()) + 0.5);
             }
         }
-        for (k, f) in Field::ALL.into_iter().enumerate() {
+        for (k, f) in Field::ALL_WITH_WEATHER.into_iter().enumerate() {
             if f != Field::FuelType {
                 assert_eq!(
                     s.get(f),

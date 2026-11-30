@@ -55,12 +55,11 @@ reports the input name, allowed bounds, invalid count and sample values.
 Grid creation and input updates also check ranges. The existing infallible
 `run(&input)` is available for prepared scalar inputs.
 
-Use `FbpInput::gc` for grass curing (%) and `Field::Gc` in staged calculations.
-The deprecated `FbpInput::gcf` and `Field::Gcf` names will be removed in the
-next release. A value in `gc` takes precedence over `gcf`. The curing field is
-available as the qualified `Field::Gc` constant during this transition. Existing
-complete `FbpInput` struct literals need a `gc` entry. Using `FbpInput::new` as
-the base of a struct literal lets optional fields take their defaults.
+Use `input.set_gc(80.0)` and `input.gc()` on `FbpInput` and `Field::Gc` in
+staged calculations. The deprecated `FbpInput::gcf` field still accepts an
+`f64`, including in complete struct literals. `Field::Gc` and `Field::Gcf`
+select the same field. The deprecated names will be removed in the next
+release.
 
 Version 0.5.1 adds the Cheney natural (30), cut or grazed (31), and eaten-out
 (32) grass spread models. The same models apply to unharvested, harvested,
@@ -69,19 +68,22 @@ crops. [Cruz et al. (2020)](https://doi.org/10.1071/WF19139)
 
 For these codes, supply `temp` (°C) and `rh` (%) or
 `cheney_mf_override` (measured standing dead-fuel moisture in %). These
-are optional fields on `FbpInput` and `GridInput`. Where neither measurement
+are optional fields on `FbpInputWithOptions` and `GridInputWithOptions`. Where neither measurement
 nor AM60 weather is available, wheat spread that depends on moisture is NaN.
 On hills these fuels use O-1b, O-1a, and O-1a equivalent-wind reference curves
 respectively, following the ConPyro terrain extension.
 
-When migrating struct literals, initialize the new fields to `None` where
-unused and wrap previously supplied grass load and curing in `Some(...)`.
-`None` selects the fuel-specific defaults. These are 0.35 kg/m² and 80%
-for legacy fuels and 0.53/0.39/0.32 kg/m² and 100% for codes 30–32, based on
-the wheat application. Supply site-specific load and curing for grassland runs. Use
-`FbpGrid::apply_inputs` to validate a fuel change and its companion inputs as
-one transaction. For a standalone `CellState`, construct a new state from a
-changed `FbpInput` to re-resolve omitted defaults.
+Use `run_with_options` or `try_run_with_options` for a scalar input, and
+`run_grid_with_options`, `run_grid_fields_with_options` or
+`FbpGrid::new_with_options` for a grid. Both extended input types can be built
+from a reference to the corresponding original input. This preserves supplied
+load and curing values. Set those options to `None` for fuel-specific defaults.
+These are 0.35 kg/m² and 80% for legacy fuels and 0.53/0.39/0.32 kg/m² and
+100% for codes 30–32, based on the wheat application. Supply site-specific
+load and curing for grassland runs. Use `FbpGrid::apply_inputs` to validate a
+fuel change and its companion inputs together. For a standalone `CellState`,
+call `CellState::from_input_with_options` again to resolve defaults after a fuel
+change.
 
 ```rust
 use cffdrs_fire::fbp::{run, FbpInput};
@@ -123,11 +125,8 @@ let input = GridInput {
     aspect_deg: 180.0.into(),
     pct_conifer: 0.0.into(),
     pct_dead_fir: 0.0.into(),
-    grass_fuel_load: Some(0.0.into()),
-    grass_curing: Some(0.0.into()),
-    temp: None,
-    rh: None,
-    cheney_mf_override: None,
+    grass_fuel_load: 0.0.into(),
+    grass_curing: 0.0.into(),
     ws: 20.0.into(),
     wd: 270.0.into(),
     ffmc: 90.0.into(),
@@ -144,8 +143,8 @@ assert!(out.get(Field::Hros).unwrap()[0] > 0.0);
 assert!(out.get(Field::Hros).unwrap()[1].is_nan()); // the non-fuel cell has no behaviour
 ```
 
-- **Outputs:** pick them with the `field::Field` enum (54 outputs, 13 input-only quantities, 9 internal ones);
-  `Field::name` is the Python attribute name. `grid::run_grid` returns the usual set of behaviour grids at once.
+- Pick outputs with the `field::Field` enum. `Field::canonical_name` gives the Python attribute name.
+  `Field::ALL_WITH_WEATHER` includes the three added weather fields. `grid::run_grid` returns the usual set of behaviour grids at once.
 - **Overrides:** `d0`, `dj` and `fmc` (a `PerCell`, or `d0_override`, `dj_override`, `fmc_override` and
   `hros_override` on a single `FbpInput`) replace the calculated value. In an array a negative cell means "calculate
   this cell", and `NaN` is a missing value. `fmc` replaces only the foliar moisture content; `fme` follows it.
@@ -156,7 +155,8 @@ assert!(out.get(Field::Hros).unwrap()[1].is_nan()); // the non-fuel cell has no 
 - **Units:** wind speed in km/h; wind direction, aspect and latitude/longitude in degrees (compass degrees for wind);
   slope in percent; rate of spread in m/min; fuel consumption in kg/m^2; intensity in kW/m; `wx_date` as `YYYYMMDD`.
 - **Missing values and fuel codes:** a `NaN` input is a missing cell and propagates to the outputs that depend on it;
-  nothing panics. Fuel codes 1 to 18 are the modeled fuels (C-1 to S-3), 19 is non-fuel and 20 is water; other codes
+  nothing panics. Fuel codes 1 to 18 (C-1 to S-3) and 30 to 32 (Cheney grass and wheat) are modeled.
+  Code 19 is non-fuel and 20 is water. Other codes
   give `NaN` behaviour, or the Python package's values with `NonModeled::PythonCompat`.
 
 ## Documentation
