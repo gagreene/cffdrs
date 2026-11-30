@@ -350,7 +350,10 @@ hros, hfi, fire_type = fbp.runFBP()
 ```
 
 For large rasters, use Rust `threads=`. Python-only
-`cffdrs.cffbps.python.fbpMultiprocessArray(...)` splits inputs into worker blocks.
+`cffdrs.cffbps.python.fbpMultiprocessArray(...)` splits `(layers, rows, columns)`
+inputs into worker blocks.
+It returns a full raster for each requested field, including fields derived from
+scalar inputs.
 
 ### Running stage by stage (and growth percentiles)
 

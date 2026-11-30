@@ -659,6 +659,21 @@ def test_multiprocess_default_out_request():
     assert np.isfinite(out[0]).all()
 
 
+@pytest.mark.parametrize('fuel', [14, 30])
+def test_multiprocess_broadcasts_scalar_outputs_to_each_tile(fuel):
+    shape = (2, 3, 5)
+    ffmc = np.linspace(88., 94., np.prod(shape)).reshape(shape)
+    names = ['hros', 'hfi', 'fire_type', 'fuel_type', 'bui', 'd0']
+    settings = {**BASE_KWARGS, 'ffmc': ffmc, 'gc': 70., 'gfl': .53, 'cheney_mf_override': 8., 'out_request': names}
+    actual = fbpMultiprocessArray(fuel_type=fuel, block_size=2, **settings)
+
+    model = FBP()
+    model.initialize(fuel_type=np.full(shape, fuel), **settings)
+    for name, raster, expected in zip(names, actual, model.runFBP(), strict=True):
+        assert raster.shape == shape, name
+        np.testing.assert_allclose(raster, np.broadcast_to(expected, shape), err_msg=name)
+
+
 # ---- non tests ----
 def test_non_c6_downstream_outputs_use_post_percentile_cfb():
     """Fire type, acceleration, and CFC must consume recalculated final CFB."""
