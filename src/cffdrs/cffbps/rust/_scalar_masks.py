@@ -84,7 +84,7 @@ class ScalarMasks:
                 self.date_nan.update(n for n in ('d0', 'dj', 'fmc', 'fme') if m[n])
         elif name == 'calcISI_RSI_BE':
             put('a b c q bui0 be_max', False)
-            mixture = ('pc',) if code in (10, 11) else ('gcf',) if code in (14, 15) else ()
+            mixture = ('pc',) if code in (10, 11) else ('gc',) if code in (14, 15) else ()
             put('rsz', invalid or any_mask('isz', *mixture))
             put('rsf', any_mask('rsz', 'sf'))
             put('isf', code not in range(1, 19) or any_mask('rsf', 'pdf' if code in (12, 13) else 'rsf'))

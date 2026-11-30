@@ -53,7 +53,8 @@ def test_python_wheat_scalar_matches_conpyro(backend, fuel, label, load, slope):
 @pytest.mark.parametrize('row', _ORACLE['class_cases'], ids=lambda row: f"{row['fuel']}-{row['case']}")
 def test_wheat_cffdrs_pipeline_matches_conpyro_class_fixture(backend, row):
     expected = row['cffdrs_outputs']
-    values = {name: np.nan if value is None else value for name, value in row['inputs'].items()}
+    values = {'gc' if name == 'gcf' else name: np.nan if value is None else value
+              for name, value in row['inputs'].items()}
     model = _build(backend, fuel_type=row['fuel'], out_request=list(expected), **values)
     np.testing.assert_allclose(model.runFBP(), [np.nan if value is None else value for value in expected.values()],
                                rtol=1e-10, atol=1e-10, equal_nan=True)
@@ -65,7 +66,7 @@ def test_mixed_weather_masks_and_explicit_legacy_load(backend):
                    ffmc=np.array([90., 90., *([np.nan] * 6)]),
                    bui=np.array([80., 80., *([np.nan] * 6)]),
                    cheney_mf_override=np.array([np.nan, np.nan, 6.19, 6.19, 6.19, np.nan, np.nan, np.nan]),
-                   gfl=.35, gcf=80.)
+                   gfl=.35, gc=80.)
     head, load, fire_type = (model.runFBP()[_OUTPUTS.index(name)] for name in ('hros', 'sfc', 'fire_type'))
     assert np.all(head[:5] > 0)
     np.testing.assert_allclose(load[1:5], .35)
@@ -110,18 +111,18 @@ def test_wheat_warnings_are_counted_and_rollback_when_raised(backend):
 def test_grass_input_attributes_report_effective_wheat_defaults(backend):
     model = _build(backend, fuel_type=np.array([14, 30, 31, 32]), ffmc=90, bui=80, cheney_mf_override=8.)
     np.testing.assert_allclose(model.gfl, [.35, .53, .39, .32])
-    np.testing.assert_allclose(model.gcf, [80., 100., 100., 100.])
+    np.testing.assert_allclose(model.gc, [80., 100., 100., 100.])
     with catch_warnings():
         simplefilter('ignore', WheatInputWarning)
-        model.gcf = 0.
-    np.testing.assert_allclose(model.gcf, [.1, 0., 0., 0.])
+        model.gc = 0.
+    np.testing.assert_allclose(model.gc, [.1, 0., 0., 0.])
 
 
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
 def test_python_inplace_wheat_grass_inputs_affect_next_run():
     model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=8.)
     model.gfl[0] = 0.2
-    model.gcf[1] = 50.
+    model.gc[1] = 50.
     _, _, head, _, _, load, *_ = model.runFBP()
     np.testing.assert_allclose(load, [.2, .39])
     assert head[1] < _build('python', fuel_type=31, cheney_mf_override=8.).runFBP()[2]
@@ -131,24 +132,24 @@ def test_python_inplace_wheat_grass_inputs_affect_next_run():
 def test_python_grass_edits_survive_fuel_update_and_preserve_unedited_defaults():
     model = _build('python', fuel_type=np.array([30, 31, 31]), cheney_mf_override=8.)
     model.gfl[0] = 0.
-    model.gcf[1] = 60.
+    model.gc[1] = 60.
     model.fuel_type = np.array([30, 32, 32])
     np.testing.assert_allclose(model.gfl, [0., .32, .32])
-    np.testing.assert_allclose(model.gcf, [100., 60., 100.])
+    np.testing.assert_allclose(model.gc, [100., 60., 100.])
     assert model.runFBP()[2][0] == 0.
 
 
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
 def test_python_keeps_grass_edits_when_entering_wheat_from_legacy():
     model = _build('python', fuel_type=np.array([14, 15]), ffmc=90., bui=80.,
-                   cheney_mf_override=8., gcf=np.array([85., 80.]))
-    model.gcf[1] = 40.
+                   cheney_mf_override=8., gc=np.array([85., 80.]))
+    model.gc[1] = 40.
     model.fuel_type = np.array([14, 32])
-    np.testing.assert_allclose(model.gcf, [85., 40.])
+    np.testing.assert_allclose(model.gc, [85., 40.])
     model.fuel_type = np.array([14, 15])
-    model.gcf[0] = 50.
+    model.gc[0] = 50.
     model.fuel_type = np.array([14, 32])
-    np.testing.assert_allclose(model.gcf, [50., 40.])
+    np.testing.assert_allclose(model.gc, [50., 40.])
 
 
 def test_python_keeps_an_inplace_firebreak_when_switching_to_wheat():
@@ -281,16 +282,18 @@ def test_python_restores_pickled_model_without_fuel_snapshot():
 
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
 def test_python_restores_pre_wheat_saved_model():
-    model = _build('python', fuel_type=np.array([14, 2]), ffmc=95., bui=100., gfl=.4, gcf=75.)
+    model = _build('python', fuel_type=np.array([14, 2]), ffmc=95., bui=100., gfl=.4, gc=75.)
     model.fbpCBH_CFL_HT_LUT[2] = (4., .7, 7.)
     model.open_fuel_types.remove(14)
     expected = model.runFBP()
-    # The released Python facade stored the same legacy inputs without wheat state.
+    # The released Python facade used gcf and stored no wheat state.
     state = model.__dict__
+    state['_gcf'] = state.pop('_gc')
+    state['_raw']['gcf'] = state['_raw'].pop('gc')
     for name in ('_fuel_snapshot', '_hidden_fuel_codes', '_running_fbp', '_wheat_cells', '_wheat_warned',
                  '_temp', '_rh', '_cheney_mf_override'):
         del state[name]
-    for name in ('ffmc_omitted', 'bui_omitted', 'gfl_omitted', 'gcf_omitted', 'gfl_scalar_nan', 'gcf_scalar_nan',
+    for name in ('ffmc_omitted', 'bui_omitted', 'gfl_omitted', 'gc_omitted', 'gfl_scalar_nan', 'gc_scalar_nan',
                  'temp', 'rh', 'cheney_mf_override'):
         del state['_raw'][name]
     for name in ('open_fuel_types', 'non_crowning_fuels'):
@@ -304,7 +307,7 @@ def test_python_restores_pre_wheat_saved_model():
     restored.setParams({'ws': 25.})
     assert restored.temp is restored.rh is restored.cheney_mf_override is None
     restored.setParams({'fuel_type': np.array([30, 2]), 'cheney_mf_override': 8.})
-    fresh = _build('python', fuel_type=np.array([30, 2]), ffmc=95., bui=100., gfl=.4, gcf=75.,
+    fresh = _build('python', fuel_type=np.array([30, 2]), ffmc=95., bui=100., gfl=.4, gc=75.,
                    ws=25., cheney_mf_override=8.)
     fresh.fbpCBH_CFL_HT_LUT[2] = (4., .7, 7.)
     np.testing.assert_allclose(restored.runFBP(), fresh.runFBP())
@@ -346,10 +349,10 @@ def test_rust_staged_fuel_update_clears_retained_crown_spread():
 
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
 @pytest.mark.parametrize('backend', ('python', 'rust'))
-@pytest.mark.parametrize('name, defaults', [('gfl', [.35, .53]), ('gcf', [80., 100.])])
+@pytest.mark.parametrize('name, defaults', [('gfl', [.35, .53]), ('gc', [80., 100.])])
 def test_clearing_grass_input_restores_mixed_fuel_defaults(backend, name, defaults):
     weather = dict(fuel_type=np.array([14, 30]), ffmc=90., bui=80., cheney_mf_override=8.)
-    grass = dict(gfl=.5, gcf=90.)
+    grass = dict(gfl=.5, gc=90.)
     model = _build(backend, **weather, **grass)
     model.runFBP()
     model.setParams({name: None})
@@ -412,7 +415,7 @@ def test_size_one_weather_update_broadcasts(backend):
 def test_first_staged_consumer_warns_once_for_each_wheat_input(backend):
     with catch_warnings():
         simplefilter('ignore', WheatInputWarning)
-        model = _build(backend, fuel_type=32, gcf=10., cheney_mf_override=8.)
+        model = _build(backend, fuel_type=32, gc=10., cheney_mf_override=8.)
     model.reset()
     with pytest.warns(WheatInputWarning, match='consumed load.*1 cell') as captured:
         model.calcSFC()
@@ -468,7 +471,7 @@ def test_native_convenience_binding_copies_strided_wheat_weather():
             full(100.), full(20.), full(270.), 20230701, 90., 80., 35., np.nan, 50.)
     assert np.isnan(_rust.run_fbp_grid(*args)['hros'][fuel >= 30]).all()
     native = _rust.run_fbp_grid(*args, cheney_mf_override=weather)
-    cpu = _build('python', fuel_type=fuel, slope=40., ffmc=90., bui=80., gcf=100.,
+    cpu = _build('python', fuel_type=fuel, slope=40., ffmc=90., bui=80., gc=100.,
                  gfl=np.where(fuel >= 30, np.nan, .35),
                  cheney_mf_override=weather).runFBP()
     np.testing.assert_allclose(native['hros'][fuel >= 30], cpu[2][fuel >= 30], rtol=1e-10)
@@ -495,7 +498,7 @@ def test_zero_load_wins_over_staged_injection(backend, head):
 def test_python_multiprocessing_handles_barrier_only_block():
     fuel = np.array([[[30, 19], [30, 20]]])
     actual = fbpMultiprocessArray(**(_BASE | dict(fuel_type=fuel, ffmc=None, bui=None,
-                                                 num_processors=2, block_size=1, gfl=.53, gcf=100.,
+                                                 num_processors=2, block_size=1, gfl=.53, gc=100.,
                                                  cheney_mf_override=6.19, out_request=['hros'])))
-    model = _build('python', fuel_type=fuel, cheney_mf_override=6.19, gfl=.53, gcf=100.)
+    model = _build('python', fuel_type=fuel, cheney_mf_override=6.19, gfl=.53, gc=100.)
     np.testing.assert_allclose(actual[0], model.runFBP()[2], equal_nan=True)

@@ -76,7 +76,7 @@ pub(crate) fn calc_isi_rsi_be(
         bui,
         pc,
         pdf,
-        gcf,
+        gc,
         ..
     } = *n;
     let RosParams {
@@ -93,12 +93,12 @@ pub(crate) fn calc_isi_rsi_be(
     let m34 = matches!(ft, FuelType::M3 | FuelType::M4);
     let o1 = matches!(ft, FuelType::O1a | FuelType::O1b);
 
-    let cf = if gcf.is_nan() {
+    let cf = if gc.is_nan() {
         f64::NAN
-    } else if gcf < 58.8 {
-        0.005 * ((0.061 * gcf).exp() - 1.0)
+    } else if gc < 58.8 {
+        0.005 * ((0.061 * gc).exp() - 1.0)
     } else {
-        0.176 + 0.02 * (gcf - 58.8)
+        0.176 + 0.02 * (gc - 58.8)
     };
 
     let rsz_core = ros_curve(a, b, c, isz);

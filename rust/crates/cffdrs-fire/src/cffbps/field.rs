@@ -146,7 +146,8 @@ pub enum Field {
     Pdf,
     /// `gfl`: grass fuel load as used (normalised input), kg/m^2.
     Gfl,
-    /// `gcf`: grass curing factor as used (normalised input), percent.
+    /// Previous variant name for grass curing. Use [`Self::Gc`].
+    #[deprecated(note = "Use Field::Gc instead. Gcf will be removed in the next release.")]
     Gcf,
     /// `d0_override`: explicit date of minimum foliar moisture (NaN = masked).
     D0Override,
@@ -188,6 +189,11 @@ pub enum Field {
 }
 
 impl Field {
+    /// `gc`: grass curing as used (normalised input), percent.
+    #[allow(non_upper_case_globals)]
+    #[allow(deprecated)]
+    pub const Gc: Self = Self::Gcf;
+
     /// Number of fields.
     pub const COUNT: usize = 79;
 
@@ -254,7 +260,7 @@ impl Field {
         Field::Pc,
         Field::Pdf,
         Field::Gfl,
-        Field::Gcf,
+        Field::Gc,
         Field::D0Override,
         Field::DjOverride,
         Field::FmcOverride,
@@ -281,6 +287,9 @@ impl Field {
     /// case sensitive (`"fF"`, not `"ff"`).
     #[must_use]
     pub fn from_name(name: &str) -> Option<Field> {
+        if name == "gcf" {
+            return Some(Self::Gc);
+        }
         Field::ALL.into_iter().find(|f| f.name() == name)
     }
 
@@ -363,7 +372,7 @@ impl Field {
             Field::Pc => "pc",
             Field::Pdf => "pdf",
             Field::Gfl => "gfl",
-            Field::Gcf => "gcf",
+            Field::Gc => "gc",
             Field::D0Override => "d0_override",
             Field::DjOverride => "dj_override",
             Field::FmcOverride => "fmc_override",
@@ -407,7 +416,7 @@ impl Field {
             | Field::Pc
             | Field::Pdf
             | Field::Gfl
-            | Field::Gcf
+            | Field::Gc
             | Field::D0Override
             | Field::DjOverride
             | Field::FmcOverride
@@ -494,7 +503,7 @@ mod tests {
         "pc",
         "pdf",
         "gfl",
-        "gcf",
+        "gc",
         "d0_override",
         "dj_override",
         "fmc_override",
@@ -565,7 +574,7 @@ mod tests {
                 // ffc / wfc / sfc, then the inputs (and wd / aspect, which
                 // read as their input until invertWindAspect runs): missing
                 "ffc" | "wfc" | "sfc" | "ws" | "wd" | "ffmc" | "bui" | "fuel_type" | "lat"
-                | "long" | "elevation" | "slope" | "pc" | "pdf" | "gfl" | "gcf" | "d0_override"
+                | "long" | "elevation" | "slope" | "pc" | "pdf" | "gfl" | "gc" | "d0_override"
                 | "dj_override" | "fmc_override" | "wd_in" | "aspect_in" | "aspect" | "temp"
                 | "rh" | "cheney_mf_override" => {
                     assert!(t.is_nan(), "{f:?}");

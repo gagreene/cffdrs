@@ -72,7 +72,7 @@ The codebase is a genuine two-tier system, not just old-vs-new file age:
 `common/input_ranges.py` before applying computational conventions such as
 longitude magnitude. It retains pre-mask inputs so a fuel change can validate
 newly active cells. A NaN scalar preserves the existing defaults for
-`pc`, `pdf`, `gfl`, and `gcf`. The Python and Rust facades share the range policy,
+`pc`, `pdf`, `gfl`, and `gc`. The Python and Rust facades share the range policy,
 structured errors, and clip warnings. The Rust core also checks direct grid
 inputs and offers `cffbps::fbp::try_run` for checked scalar calls.
 
@@ -195,7 +195,7 @@ importing from here, and `cffwis`/`diurnal_ffmc_lawson` bypass it entirely.
     `VerifiedInputs`/`ISIRSIBEResult` setattr-target contract, `FoliarMoistureResult`'s
     positional-unpack field order, and `SlopeWindISI`'s fields being a subset of
     `ISIRSIBEResult`'s; unknown `out_request` names raising; `num_processors<2`
-    warning (not printing); and NaN-to-default coercion for `pc`/`pdf`/`gfl`/`gcf`.
+    warning (not printing); and NaN-to-default coercion for `pc`/`pdf`/`gfl`/`gc`.
   - `test_fbp_regression.py`'s snapshot tests (layers 2/3) compare at **float32**
     precision, not exact float64 equality — absorbs 1-ULP platform libm/BLAS drift
     in trig-derived fields (`raz`, `wse`/`wse1`, `wsx`, `wsy`, `bros`) without masking
@@ -287,7 +287,7 @@ parameters, not per-cell fields.
 | Group | Names |
 |---|---|
 | Public outputs (54) | `ws wd wse wse1 wse2 wsx wsy wsv raz m fF fW ffmc isi bui a b c q bui0 be be_max sf rsz rsf isf rsi latn dj d0 nd fmc fme ffc wfc sfc cfl cfc tfc cbh csfi rso cfb fire_type hros sros cros bfw bisi bros hfi fi_class accel fuel_type` |
-| Input-only (13) | `lat long elevation slope pc pdf gfl gcf d0_override dj_override fmc_override wd_in aspect_in` |
+| Input-only (13) | `lat long elevation slope pc pdf gfl gc d0_override dj_override fmc_override wd_in aspect_in` |
 | Internal (9) | `isz brsi c6_blend_cfb c6_blend_cfc percentile_cfb percentile_bros_cfb bros_cfb hros_growth_nan aspect` |
 
 `wd_in`/`aspect_in` are raw angles; `wd`/`aspect` are inverted working values.
@@ -301,7 +301,7 @@ The fixed per-fuel tables are read in addition to the listed per-cell inputs.
 | `calcSF` | slope | sf |
 | `calcISZ` | ffmc | m, fF, isz |
 | `calcFMC` | lat, long, elevation, d0_override, dj_override, fmc_override | latn, d0, dj, nd, fmc, fme |
-| `calcISI_RSI_BE` | fuel_type, gcf, isz, sf, slope, pc, pdf, bui, fF, wd, aspect, ws | a, b, c, q, bui0, be_max, rsz, rsf, isf, rsi, brsi, be, wse1, wse2, wse, wsx, wsy, wsv, raz, fW, bfw, isi, bisi |
+| `calcISI_RSI_BE` | fuel_type, gc, isz, sf, slope, pc, pdf, bui, fF, wd, aspect, ws | a, b, c, q, bui0, be_max, rsz, rsf, isf, rsi, brsi, be, wse1, wse2, wse, wsx, wsy, wsv, raz, fW, bfw, isi, bisi |
 | `calcROS` | rsi, brsi, be, bui, sros, fuel_type | hros, bros, sros, hros_growth_nan |
 | `calcSFC` | fuel_type, ffmc, bui, pc, gfl | ffc, wfc, sfc |
 | `getCBH_CFL` | fuel_type, cbh, cfl | cbh, cfl |
@@ -360,7 +360,7 @@ zero, and `wsv` equals the input wind speed. Aspect may be missing on flat groun
   intentionally unvalidated — an unrecognized `ftype` raises a bare `KeyError`, not a
   friendly `ValueError`.
 - **NaN vs. default semantics differ by field.** In `inputs._coerce()`, a NaN scalar
-  for `pc`/`pdf`/`gfl`/`gcf` is silently replaced with a field-specific default; a NaN
+  for `pc`/`pdf`/`gfl`/`gc` is silently replaced with a field-specific default; a NaN
   scalar for any other field becomes *masked* instead. This split is explicitly
   described as deliberate and golden-snapshot-locked — don't "fix" one path to match
   the other without regenerating goldens. Now actually exercised by
@@ -516,7 +516,7 @@ which also says how to re-run the comparison (`tools/compare_backends.py`).
 
 All five D13 reference fixes landed: fuel validation, idempotent angles, the FMC
 contract, reset/full-run lifecycle, and normalization of updated inputs. The nine
-normalized inputs (`slope aspect ws ffmc bui pc pdf gfl gcf`) use the same rules
+normalized inputs (`slope aspect ws ffmc bui pc pdf gfl gc`) use the same rules
 through initialize, assignment, setters and stage arguments.
 
 `set_override('d0', value)`, `set_override('dj', value)` and `set_override('fmc', value)` accept

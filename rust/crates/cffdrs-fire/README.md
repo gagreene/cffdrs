@@ -55,6 +55,13 @@ reports the input name, allowed bounds, invalid count and sample values.
 Grid creation and input updates also check ranges. The existing infallible
 `run(&input)` is available for prepared scalar inputs.
 
+Use `FbpInput::gc` for grass curing (%) and `Field::Gc` in staged calculations.
+The deprecated `FbpInput::gcf` and `Field::Gcf` names will be removed in the
+next release. A value in `gc` takes precedence over `gcf`. The curing field is
+available as the qualified `Field::Gc` constant during this transition. Existing
+complete `FbpInput` struct literals need a `gc` entry. Using `FbpInput::new` as
+the base of a struct literal lets optional fields take their defaults.
+
 Version 0.6 adds the Cheney natural (30), cut or grazed (31), and eaten-out
 (32) grass spread models. The same models apply to unharvested, harvested,
 and harvested-and-baled wheat, respectively, as evaluated in fully cured

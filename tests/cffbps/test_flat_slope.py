@@ -15,7 +15,7 @@ INTENSITY_STAGES = (
 def test_flat_grass_with_tiny_positive_curing_has_valid_wind(backend_fbp):
     fbp = backend_fbp()
     fbp.initialize(
-        **(BASE | {'fuel_type': 14}), gcf=1e-18, ffmc=90.0, slope=0.0,
+        **(BASE | {'fuel_type': 14}), gc=1e-18, ffmc=90.0, slope=0.0,
         aspect=np.nan, ws=20.125, wd=14.0, out_request=FIELDS,
     )
     result = dict(zip(FIELDS, fbp.runFBP(), strict=True))

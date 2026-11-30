@@ -223,7 +223,7 @@ Mask nodata cells or represent them with NaN before passing the grid to FBP.
 | Inputs | Inclusive range | Absolute rounding tolerance |
 |---|---|---|
 | `ffmc` | 0–101 | 1e-5 |
-| `pc`, `pdf`, `gcf` (%) | 0–100 | 1e-5 |
+| `pc`, `pdf`, `gc` (%) | 0–100 | 1e-5 |
 | `wd`, `aspect` (°) | 0–360 | 5e-5° |
 | `lat`, `long` (°) | −90–90 and −180–180, respectively | 5e-5° |
 | `bui`, `ws`, `slope`, `gfl` | At least zero | 1e-6 |
@@ -237,6 +237,10 @@ or `setParams` for checked edits. The Python backend also rechecks fuel array
 edits when calculations resume. Other NumPy slice writes bypass range checks.
 
 ### Cheney grass and wheat fuel types
+
+Use `gc` for grass curing (%) in each CFFBPS backend. The old Python keyword,
+attribute, and `setParams` key `gcf` emit a `DeprecationWarning` and will be
+removed in the next release.
 
 Fuel codes 30–32 select the natural, cut or grazed, and eaten-out grass
 rate-of-spread models of Cheney et al. (1998) in the Python, Rust, and
@@ -252,7 +256,7 @@ in 2020. [Cheney et al. (1998)](https://doi.org/10.1071/WF9980001) ·
 | 32 | `WHEAT_BALED` | Eaten-out grass | Harvested and baled wheat | O-1a | 0.32 kg/m² |
 
 For grassland runs, select the code for the fuel structure and supply the
-site's curing (`gcf`) and consumed fuel load (`gfl`). The defaults apply
+site's curing (`gc`) and consumed fuel load (`gfl`). The defaults apply
 whenever these inputs are omitted and reflect the wheat application.
 
 ```python
@@ -281,11 +285,11 @@ humidity and resolved moisture are clipped to 0–100% and 2–24%. Unavailable
 weather stays missing. Wheat-only runs can omit FFMC and BUI. Mixed runs may
 leave those inputs masked on wheat cells and wheat weather masked on other fuels.
 
-Omitted `gcf` uses 100% on wheat. The curing function accepts 20–100%, with
+Omitted `gc` uses 100% on wheat. The curing function accepts 20–100%, with
 the empirical wheat comparison at 100%. Omitted or masked `gfl` uses the
 crop-specific value in the table. Supply a measured estimate to override the
 default. To restore the fuel-specific defaults after an override, set `gfl`
-or `gcf` to `None` via `setParams`. Zero load gives zero spread and intensity.
+or `gc` to `None` via `setParams`. Zero load gives zero spread and intensity.
 Final consumption also goes to zero when head spread goes to zero. Crown contributions are zero,
 and FBP ISI and buildup diagnostics are missing on wheat.
 

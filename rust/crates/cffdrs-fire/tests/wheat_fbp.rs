@@ -139,9 +139,9 @@ fn wheat_codes_defaults_and_standalone_fuel_change() {
     let mut input = wheat_cell(30);
     let default = try_run(&input).unwrap();
     assert_eq!(default.sfc.to_bits(), 0.53_f64.to_bits());
-    input.gcf = Some(f64::NAN);
+    input.gc = Some(f64::NAN);
     assert!(run(&input).hros.is_nan());
-    input.gcf = Some(80.0);
+    input.gc = Some(80.0);
     input.gfl = Some(0.35);
     let supplied = run(&input);
     assert!(supplied.hros < default.hros);
@@ -187,7 +187,7 @@ fn wheat_scalar_and_staged_match_source_fixture() {
         cell.temp = None;
         cell.rh = None;
         cell.cheney_mf_override = Some(numeric("mf"));
-        cell.gcf = Some(numeric("gcf"));
+        cell.gc = Some(numeric("gcf"));
         let actual = run(&cell);
         let mut state = CellState::from_input(&cell);
         for stage in Stage::ALL {

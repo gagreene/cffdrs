@@ -16,7 +16,7 @@ from cffdrs.cffbps.python import FBP
 
 SCENARIO = dict(
     lat=55.0, long=-110.0, elevation=500.0, slope=10.0, aspect=270.0, ws=20.0, wd=0.0,
-    ffmc=91.0, bui=76.0, pc=50.0, pdf=35.0, gfl=0.35, gcf=80.0,
+    ffmc=91.0, bui=76.0, pc=50.0, pdf=35.0, gfl=0.35, gc=80.0,
 )
 FIELDS = ['sfc', 'ffc', 'wfc', 'rso', 'tfc']
 FUELS = range(1, 19)
@@ -30,7 +30,7 @@ NON_CROWNING = {8, 9, 14, 15, 16, 17, 18}
 
 # ── Python/Rust parity on the same scenario, one cell per modeled fuel ─────────
 GRID_FIELDS = ['hros', 'bros', 'raz', 'wsv', 'hfi', 'rso', 'sros', 'sfc', 'fmc', 'accel']
-CELL_INPUTS = ['lat', 'long', 'elevation', 'slope', 'aspect', 'pc', 'gcf', 'ws', 'wd']
+CELL_INPUTS = ['lat', 'long', 'elevation', 'slope', 'aspect', 'pc', 'gc', 'ws', 'wd']
 
 
 # ---- helpers ----
@@ -59,7 +59,7 @@ def _parity(missing, percentile):
           for n, a in zip(GRID_FIELDS, fbp.runFBP(), strict=True)}
     rs = rust_backend.run_fbp_grid(
         fuel, cells['lat'], cells['long'], cells['elevation'], cells['slope'], cells['aspect'],
-        cells['pc'], cells['gcf'], cells['ws'], cells['wd'], 20230615, values['ffmc'], values['bui'],
+        cells['pc'], cells['gc'], cells['ws'], cells['wd'], 20230615, values['ffmc'], values['bui'],
         values['pdf'], values['gfl'], float(percentile))
     for name in GRID_FIELDS:
         a, b = py[name].ravel(), np.asarray(rs[name]).ravel()

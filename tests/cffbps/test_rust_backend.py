@@ -465,7 +465,7 @@ def test_pyrocell(percentile, growth, default):
 
 
 @pytest.mark.parametrize('name,value', [('slope', -1e-7), ('aspect', 15), ('ws', 0), ('ffmc', 0),
-                                      ('bui', 0), ('pc', 0), ('pdf', 0), ('gfl', 0), ('gcf', 0),
+                                      ('bui', 0), ('pc', 0), ('pdf', 0), ('gfl', 0), ('gc', 0),
                                       ('lat', 55), ('long', -100), ('elevation', 100), ('wd', 30),
                                       ('wx_date', 20240615), ('percentile_growth', 90), ('fuel_type', 6)])
 @pytest.mark.parametrize('route', ['setParams', 'attribute', 'set'])

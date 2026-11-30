@@ -91,14 +91,15 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
                          pc: float | int | np.ndarray | None = 50,
                          pdf: float | int | np.ndarray | None = 35,
                          gfl: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
-                         gcf: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
+                         gc: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
                          d0: int | None = None,
                          dj: int | None = None,
                          out_request: list[str] | None = None,
                          convert_fuel_type_codes: bool | None = False,
                          num_processors: int = 2,
                          block_size: int | None = None, *,
-                         out_of_range: str = 'error', temp=None, rh=None, cheney_mf_override=None) -> list:
+                         out_of_range: str = 'error', temp=None, rh=None, cheney_mf_override=None,
+                         gcf=inputs.OMITTED) -> list:
     """
     Function breaks input arrays into blocks and processes each block with a different worker/processor.
     Uses the runFBP function in the FBP class.
@@ -136,7 +137,7 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     :param pc: Percent conifer (%, value from 0-100)
     :param pdf: Percent dead fir (%, value from 0-100)
     :param gfl: Grass fuel load (kg/m^2)
-    :param gcf: Grass curing factor (%, value from 0-100)
+    :param gc: Grass curing factor (%, value from 0-100)
     :param d0: Julian date of minimum foliar moisture content (if None, will be calculated based on latitude)
     :param dj: Julian date of the day being modelled (if None, will be calculated from wx_date)
     :param out_request: Tuple or list of CFFBPS output variables
@@ -205,6 +206,7 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     :param out_of_range: Reject invalid input or apply explicit clipping with diagnostics.
     :return: Concatenated output array from all workers
     """
+    gc = inputs.resolve_gc(gc, gcf)
     # Apply the same default output request runFBP uses; the output-array sizing
     # below iterates out_request, so a None here would otherwise raise TypeError.
     if out_request is None:
@@ -213,7 +215,7 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     # Add input parameters to list
     arguments = dict(fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long,
                      elevation=elevation, slope=slope, aspect=aspect, ws=ws, wd=wd,
-                     ffmc=ffmc, bui=bui, pc=pc, pdf=pdf, gfl=gfl, gcf=gcf, d0=d0, dj=dj,
+                     ffmc=ffmc, bui=bui, pc=pc, pdf=pdf, gfl=gfl, gc=gc, d0=d0, dj=dj,
                      out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes,
                      temp=temp, rh=rh, cheney_mf_override=cheney_mf_override)
 

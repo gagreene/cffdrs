@@ -53,7 +53,7 @@ def test_flat_slope_uses_input_wind_exactly(cupy_core, dtype, fuel, curing):
     fbp = cupy_core.FBP(cupy_float_type=dtype)
     fields = ['wse1', 'wse2', 'wse', 'wsx', 'wsy', 'wsv', 'raz', 'isf', 'fF', 'hfros']
     fbp.initialize(
-        fuel_type=fuel, gcf=curing, wx_date=20230715, lat=55., long=-110., elevation=100., bui=80.,
+        fuel_type=fuel, gc=curing, wx_date=20230715, lat=55., long=-110., elevation=100., bui=80.,
         slope=np.array([0., 0., 0., 10., 0., 0.]), aspect=np.array([0., 137., np.nan, np.nan, 270., 270.]),
         wd=np.array([14., 14., 14., 14., 14., np.nan]), ws=np.array([20.125, 20.125, 0., 20.125, 20.125, 20.125]),
         ffmc=np.array([0., 0., 0., 0., np.nan, 90.]), out_request=fields,
@@ -94,7 +94,7 @@ def test_fuel_changes_match_fresh_model(cupy_core, edit, load):
     cp = cupy_core.cp
     fields = ['sros', 'cros', 'ffc', 'wfc', 'sfc', 'tfc', 'hfi', 'fi_class', 'accel', 'cbh', 'cfl', 'rso']
     inputs = dict(wx_date=20230701, lat=55., long=-110., elevation=100., slope=0., aspect=120.,
-                  ws=35., wd=250., ffmc=93., bui=86., gcf=95., gfl=load, out_request=fields)
+                  ws=35., wd=250., ffmc=93., bui=86., gc=95., gfl=load, out_request=fields)
     old_fuel = cp.asarray([[6, 7, 2], [14, 6, 7]])
     new_fuel = cp.asarray([[14, 15, 0], [14, 6, 7]])
     reused, fresh = (cupy_core.FBP(cupy_float_type=cp.float64) for _ in range(2))

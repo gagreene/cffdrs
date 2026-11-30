@@ -82,7 +82,7 @@ impl CellState {
             pc: g(Field::Pc),
             pdf: g(Field::Pdf),
             gfl: g(Field::Gfl),
-            gcf: g(Field::Gcf),
+            gc: g(Field::Gc),
         }
     }
 
@@ -162,7 +162,7 @@ impl CellState {
                         self.get(F::Slope),
                         self.get(F::AspectIn),
                         self.wheat_moisture(),
-                        self.get(F::Gcf),
+                        self.get(F::Gc),
                     );
                     self.set(F::Wsv, speed);
                     self.set(F::Raz, bearing);
@@ -177,7 +177,7 @@ impl CellState {
                     F::Bui,
                     F::Pc,
                     F::Pdf,
-                    F::Gcf,
+                    F::Gc,
                 ]);
                 let SpreadIndices {
                     rsz,
@@ -240,7 +240,7 @@ impl CellState {
                             ft,
                             self.get(F::Wsv),
                             self.wheat_moisture(),
-                            self.get(F::Gcf),
+                            self.get(F::Gc),
                         )
                     };
                     self.set(F::Hros, self.hros_injection.unwrap_or(head));
@@ -481,7 +481,7 @@ impl CellState {
             (Field::Pc, n.pc),
             (Field::Pdf, n.pdf),
             (Field::Gfl, n.gfl),
-            (Field::Gcf, n.gcf),
+            (Field::Gc, n.gc),
             (Field::Temp, input.temp.unwrap_or(f64::NAN)),
             (Field::Rh, input.rh.unwrap_or(f64::NAN)),
             (

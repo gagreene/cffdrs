@@ -19,7 +19,15 @@ from numpy import ma as mask
 from . import constants
 from .constants import fbpFTCode_AlphaToNum_LUT
 from .fmc_inputs import coerce_override
-from .input_ranges import InputRangeClip, InputRangeWarning, RangePolicy, parse_range_policy, validate_input_range
+from .input_ranges import (
+    InputRangeClip,
+    InputRangeWarning,
+    RangePolicy,
+    canonical_input_name,
+    parse_range_policy,
+    validate_input_range,
+)
+from .input_ranges import warn_gcf as warn_gcf
 
 MaskedArray = mask.MaskedArray
 
@@ -43,25 +51,30 @@ class VerifiedInputs(NamedTuple):
     pc: MaskedArray
     pdf: MaskedArray
     gfl: MaskedArray
-    gcf: MaskedArray
+    gc: MaskedArray
     d0: MaskedArray | None
     dj: MaskedArray | None
     fmc: MaskedArray | None
 
+    @property
+    def gcf(self):
+        warn_gcf()
+        return self.gc
+
 
 # Inputs that are normalised when they are set: name -> default substituted for a NaN scalar (or None)
 NORMALISED_INPUTS = {'slope': None, 'aspect': None, 'ws': None, 'ffmc': None, 'bui': None,
-                     'pc': 50, 'pdf': 35, 'gfl': 0.35, 'gcf': 80}
+                     'pc': 50, 'pdf': 35, 'gfl': 0.35, 'gc': 80}
 
 #: The inputs and overrides that carry the fuel mask: a cell whose fuel is masked or invalid is missing in all of them.
-#: ``pc``, ``pdf``, ``gfl`` and ``gcf`` only feed fuel-dependent results, which the fuel mask already masks, so they are
+#: ``pc``, ``pdf``, ``gfl`` and ``gc`` only feed fuel-dependent results, which the fuel mask already masks, so they are
 #: left alone (masking them would only add four full-size masks and slow every masked-array operation).
 FUEL_MASKED_NAMES = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'd0', 'dj', 'fmc')
 
 # These fields previously allocated arrays during computational normalization.
 _COPIED_MODEL_INPUTS = {*NORMALISED_INPUTS, 'long'}
 
-MODEL_INPUTS = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'pc', 'pdf', 'gfl', 'gcf')
+MODEL_INPUTS = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'pc', 'pdf', 'gfl', 'gc')
 REQUIRED_INPUTS = ('fuel_type', 'wx_date', 'lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui')
 WHEAT_WEATHER = ('temp', 'rh', 'cheney_mf_override')
 WHEAT_CHECKS = frozenset({'load', 'curing', 'moisture'})
@@ -91,7 +104,7 @@ def _coerce(name: str, value, default: float | None = None) -> MaskedArray:
     Arrays mask their NaN cells. Scalars are wrapped as 1-element arrays with a NaN
     mask â€” except when ``default`` is given: then a NaN scalar is replaced by the
     default and wrapped WITHOUT a NaN mask (the historical behavior of the optional
-    pc/pdf/gfl/gcf fields, preserved deliberately â€” the golden snapshots lock it).
+    pc/pdf/gfl/gc fields, preserved deliberately â€” the golden snapshots lock it).
     """
     if not isinstance(value, (int, float, np.ndarray)):
         raise TypeError(f'{name} must be either int, float, or numpy ndarray data types')
@@ -140,7 +153,7 @@ def _verify_input_details(*,
                   fuel_type: int | str | np.ndarray,
                   wx_date: int,
                   lat, long, elevation, slope, aspect, ws, wd, ffmc, bui,
-                  pc, pdf, gfl, gcf, d0, dj, out_request,
+                  pc, pdf, gfl, gc, d0, dj, out_request,
                   convert_fuel_type_codes: bool, shape: tuple[int, ...],
                   range_policy: RangePolicy = 'error', fmc=None,
                   copy_inputs=False) -> tuple[VerifiedInputs, tuple[InputRangeClip, ...]]:
@@ -152,7 +165,7 @@ def _verify_input_details(*,
     fuel_mask = fuel_mask_of(fuel_type)
     if fuel_mask is not None and fuel_mask.shape != shape:
         fuel_mask = np.broadcast_to(fuel_mask, shape) if shape else fuel_mask.reshape(())
-    supplied = (lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf)
+    supplied = (lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gc)
     adjusted = {}
     clips = []
     for name, value in zip(MODEL_INPUTS, supplied, strict=True):
@@ -179,7 +192,7 @@ def _verify_input_details(*,
         fuel_type=fuel_type, ftypes=ftypes, lat=adjusted['lat'], long=adjusted['long'],
         elevation=adjusted['elevation'], slope=adjusted['slope'], aspect=adjusted['aspect'],
         ws=adjusted['ws'], wd=adjusted['wd'], ffmc=adjusted['ffmc'], bui=adjusted['bui'],
-        pc=adjusted['pc'], pdf=adjusted['pdf'], gfl=adjusted['gfl'], gcf=adjusted['gcf'],
+        pc=adjusted['pc'], pdf=adjusted['pdf'], gfl=adjusted['gfl'], gc=adjusted['gc'],
         d0=d0, dj=dj, fmc=fmc,
     )
     return verified, tuple(clips)
@@ -187,11 +200,11 @@ def _verify_input_details(*,
 
 def _wheat_presence(given):
     state = {}
-    for name in ('ffmc', 'bui', 'gfl', 'gcf'):
+    for name in ('ffmc', 'bui', 'gfl', 'gc'):
         if name in given:
             value = given[name]
             state[f'{name}_omitted'] = value is OMITTED or value is None
-            if name in ('gfl', 'gcf'):
+            if name in ('gfl', 'gc'):
                 state[f'{name}_scalar_nan'] = isinstance(value, float) and np.isnan(value)
     return state
 
@@ -215,7 +228,7 @@ def check_array(input_list: list) -> tuple[bool, mask.MaskedArray, mask.MaskedAr
     """Detect array inputs and build the float/int reference arrays.
 
     :param input_list: raw inputs in fixed order, with fuel_type first
-        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf]
+        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gc]
     :return: (return_array, ref_array, ref_int_array)
     """
     if any(isinstance(data, np.ndarray) for data in input_list):
@@ -274,7 +287,7 @@ def check_array(input_list: list) -> tuple[bool, mask.MaskedArray, mask.MaskedAr
 
 def coerce_input(name: str, value, default: float | None = None) -> MaskedArray:
     """Public form of the shared numeric-input coercion (see ``_coerce``)."""
-    return _coerce(name, value, default)
+    return _coerce(canonical_input_name(name), value, default)
 
 
 def convert_grid_codes(fuel_type_array: np.ndarray) -> np.ndarray:
@@ -312,8 +325,16 @@ def fuel_mask_of(fuel_type) -> np.ndarray | None:
     return fuel_mask if fuel_mask.any() else None
 
 
+def normalize_gc_updates(updates):
+    if 'gcf' not in updates:
+        return updates
+    gc = resolve_gc(updates.get('gc', OMITTED), updates['gcf'], stacklevel=5)
+    return {**{name: value for name, value in updates.items() if name != 'gcf'}, 'gc': gc}
+
+
 def normalize_input(name: str, value) -> MaskedArray:
     """Apply legacy coercion to a field on a model awaiting initialization."""
+    name = canonical_input_name(name)
     if name not in NORMALISED_INPUTS:
         raise ValueError(f'{name} is not a normalised input')
     value = _coerce(name, value, default=NORMALISED_INPUTS[name])
@@ -321,13 +342,14 @@ def normalize_input(name: str, value) -> MaskedArray:
         return mask.clip(value, 0, None)  # Limit the lower slope value to 0
     if name == 'aspect':
         return mask.where(value < 0, 270, value)
-    if name == 'gcf':
+    if name == 'gc':
         return normalize_model_input(name, value)
     return mask.where(value < 0, 0, value)  # Set to 0 if negative
 
 
 def normalize_model_input(name: str, value):
     """Apply the computational convention to an already range-checked input."""
+    name = canonical_input_name(name)
     if value is None:
         return None
     if name == 'long':
@@ -336,7 +358,7 @@ def normalize_model_input(name: str, value):
         if value.dtype == np.int8 and (value == np.iinfo(np.int8).min).any():
             value = value.astype(np.int16)
         return np.absolute(value)
-    if name == 'gcf':
+    if name == 'gc':
         return mask.where(value == 0, 0.1, value)
     if name in NORMALISED_INPUTS and name != 'slope':
         # The former masked where operations promoted against a default
@@ -386,6 +408,7 @@ def prepare_fuel_type(fuel_type, convert_fuel_type_codes: bool):
 def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, convert_fuel_type_codes,
                           fixed_shape: bool = False) -> PreparedInputUpdates:
     """Prepare input changes and recheck values exposed by a prospective fuel change."""
+    updates = normalize_gc_updates(updates)
     fuel = None
     fuel_mask = fuel_mask_of(current_fuel)
     refresh = False
@@ -409,7 +432,7 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
     for name in (*MODEL_INPUTS, *WHEAT_WEATHER):
         if name in updates:
             supplied = updates[name]
-            if supplied is None and name in ('gfl', 'gcf'):
+            if supplied is None and name in ('gfl', 'gc'):
                 supplied = NORMALISED_INPUTS[name]
             if name in WHEAT_WEATHER:
                 value = _coerce_wheat_weather(name, supplied)
@@ -448,18 +471,19 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
 
 
 def prepare_inputs(*, fuel_type, wx_date, lat, long, elevation, slope, aspect, ws, wd,
-                   ffmc, bui, pc, pdf, gfl, gcf, d0, dj, out_request,
+                   ffmc, bui, pc, pdf, gfl, gc=OMITTED, d0, dj, out_request,
                    convert_fuel_type_codes, fmc=None, out_of_range='error', copy_inputs=False,
-                   temp=None, rh=None, cheney_mf_override=None) -> PreparedInputs:
+                   temp=None, rh=None, cheney_mf_override=None, gcf=OMITTED) -> PreparedInputs:
     """Check the required parameters, detect array input and validate/coerce every input.
 
     :raises ValueError: listing every missing required parameter
     """
+    gc = resolve_gc(gc, gcf)
     given = dict(fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation, slope=slope,
                  aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui)
     missing = [name for name in REQUIRED_INPUTS if given[name] is None]
     weather = dict(temp=temp, rh=rh, cheney_mf_override=cheney_mf_override)
-    presence = _wheat_presence(dict(gfl=gfl, gcf=gcf, ffmc=ffmc, bui=bui))
+    presence = _wheat_presence(dict(gfl=gfl, gc=gc, ffmc=ffmc, bui=bui))
     if missing and set(missing) <= {'ffmc', 'bui'}:
         prepared_fuel, _ = prepare_fuel_type(fuel_type, convert_fuel_type_codes)
         if wheat_selection(prepared_fuel).any() and not _has_legacy_fuel(prepared_fuel):
@@ -469,14 +493,14 @@ def prepare_inputs(*, fuel_type, wx_date, lat, long, elevation, slope, aspect, w
     if missing:
         raise ValueError(f'Missing required parameters: {missing}')
     gfl = .35 if gfl is OMITTED else gfl
-    gcf = 80 if gcf is OMITTED else gcf
+    gc = 80 if gc is OMITTED else gc
     return_array, ref_array, ref_int_array = check_array(
-        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf, *weather.values()])
+        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gc, *weather.values()])
     range_policy = parse_range_policy(out_of_range)
     shape = ref_array.shape if return_array else ()
     verified, clips = _verify_input_details(
         fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation, slope=slope,
-        aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf, gfl=gfl, gcf=gcf,
+        aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf, gfl=gfl, gc=gc,
         d0=d0, dj=dj, fmc=fmc, out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes,
         shape=shape, range_policy=range_policy, copy_inputs=copy_inputs)
     if ref_array.ndim == 0 and wheat_selection(verified.fuel_type).any():
@@ -504,6 +528,18 @@ def prepare_override_updates(updates, raw, fuel_mask, *, refresh):
             value = updates.get(name, raw.get(name))
             prepared[name] = value, apply_fuel_mask(value, fuel_mask)
     return prepared
+
+
+def resolve_gc(gc, gcf, *, required=False, stacklevel=4):
+    """Resolve grass curing once at a compatibility boundary."""
+    if gcf is OMITTED:
+        if required and gc is OMITTED:
+            raise TypeError('gc is required')
+        return gc
+    if gc is not OMITTED:
+        raise TypeError('Specify only gc or its deprecated alias gcf')
+    warn_gcf(stacklevel=stacklevel)
+    return gcf
 
 
 def validate_wheat_context(fuel, raw, shape):
@@ -543,15 +579,16 @@ def verify_inputs(*,
                   fuel_type: int | str | np.ndarray,
                   wx_date: int,
                   lat, long, elevation, slope, aspect, ws, wd, ffmc, bui,
-                  pc, pdf, gfl, gcf, d0, dj, out_request,
-                  convert_fuel_type_codes: bool, fmc=None) -> VerifiedInputs:
+                  pc, pdf, gfl, gc=OMITTED, d0, dj, out_request,
+                  convert_fuel_type_codes: bool, fmc=None, gcf=OMITTED) -> VerifiedInputs:
     """Return validated, normalized input fields before applying the fuel mask."""
+    gc = resolve_gc(gc, gcf, required=True)
     return_array, ref_array, _ = check_array(
-        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf])
+        [fuel_type, lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gc])
     verified, _ = _verify_input_details(
         fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
         slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui,
-        pc=pc, pdf=pdf, gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
+        pc=pc, pdf=pdf, gfl=gfl, gc=gc, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
         convert_fuel_type_codes=convert_fuel_type_codes, shape=ref_array.shape if return_array else (),
     )
     return verified._replace(**{name: normalize_model_input(name, getattr(verified, name))
@@ -644,12 +681,12 @@ def wheat_load_curing(fuel, raw, shape, *, grass=None):
         load = np.where(mask.getmaskarray(edits), load, edits.data)
     missing_load = np.isnan(load) & np.isfinite(defaults)
     effective_load = np.minimum(np.where(missing_load, defaults, load), 100.)
-    curing = raw.get('gcf')
-    if raw.get('gcf_omitted'):
+    curing = raw.get('gc')
+    if raw.get('gc_omitted'):
         curing = 100.
-    elif curing is None or raw.get('gcf_scalar_nan'):
+    elif curing is None or raw.get('gc_scalar_nan'):
         curing = np.nan
-    edits = raw.get('gcf_edits')
+    edits = raw.get('gc_edits')
     if edits is not None:
         curing = mask.where(mask.getmaskarray(edits), curing, mask.masked_invalid(edits.data))
     if grass is not None:

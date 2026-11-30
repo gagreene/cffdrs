@@ -34,7 +34,7 @@ def _testFBP(test_functions: list,
              pc: float | int | np.ndarray | None = 50,
              pdf: float | int | np.ndarray | None = 35,
              gfl: float | int | np.ndarray | None = 0.35,
-             gcf: float | int | np.ndarray | None = 80,
+             gc: float | int | np.ndarray | None = 80,
              d0: int | None = None,
              dj: int | None = None,
              out_request: list[str] | None = None,
@@ -58,7 +58,7 @@ def _testFBP(test_functions: list,
     :param pc: Percent conifer (%, value from 0-100)
     :param pdf: Percent dead fir (%, value from 0-100)
     :param gfl: Grass fuel load (kg/m^2)
-    :param gcf: Grass curing factor (%, value from 0-100)
+    :param gc: Grass curing factor (%, value from 0-100)
     :param d0: Julian date of minimum foliar moisture content (if None, will be calculated based on latitude)
     :param dj: Julian date of the day being modelled (if None, will be
     :param out_request: Tuple or list of CFFBPS output variables
@@ -135,7 +135,7 @@ def _testFBP(test_functions: list,
     # Put inputs into list
     input_data = [wx_date, lat, long,
                   elevation, slope, aspect, ws, wd, ffmc, bui,
-                  pc, pdf, gfl, gcf, d0, dj, out_request]
+                  pc, pdf, gfl, gc, d0, dj, out_request]
 
     # ### Test non-raster modelling
     if any(var in test_functions for var in ['numeric', 'all']):
@@ -182,7 +182,7 @@ def _testFBP(test_functions: list,
             'pc': os.path.join(input_folder, 'PC.tif'),
             'pdf': os.path.join(input_folder, 'PDF.tif'),
             'gfl': os.path.join(input_folder, 'GFL.tif'),
-            'gcf': os.path.join(input_folder, 'cc.tif'),
+            'gc': os.path.join(input_folder, 'cc.tif'),
         }
 
         # Create a reference raster profile for final raster outputs
@@ -202,7 +202,7 @@ def _testFBP(test_functions: list,
             slope=raster_data['slope'], aspect=raster_data['aspect'],
             ws=raster_data['ws'], wd=raster_data['wd'], ffmc=raster_data['ffmc'],
             bui=raster_data['bui'], pc=raster_data['pc'], pdf=raster_data['pdf'],
-            gfl=raster_data['gfl'], gcf=raster_data['gcf'],
+            gfl=raster_data['gfl'], gc=raster_data['gc'],
             d0=d0, dj=dj,
             out_request=out_request,
             convert_fuel_type_codes=False
@@ -249,7 +249,7 @@ def _testFBP(test_functions: list,
         pc_path = os.path.join(multiprocess_folder, 'PC.tif')
         pdf_path = os.path.join(multiprocess_folder, 'PDF.tif')
         gfl_path = os.path.join(multiprocess_folder, 'GFL.tif')
-        # gcf_path = os.path.join(multiprocess_folder, 'cc.tif')
+        # gc_path = os.path.join(multiprocess_folder, 'cc.tif')
 
         # Create a reference raster profile for final raster outputs
         ref_ras_profile = pr.getRaster(gfl_path).profile
@@ -268,7 +268,7 @@ def _testFBP(test_functions: list,
         pc_array = pr.getRaster(pc_path).read()
         pdf_array = pr.getRaster(pdf_path).read()
         gfl_array = pr.getRaster(gfl_path).read()
-        # gcf_array = pr.getRaster(gcf_path).read()
+        # gc_array = pr.getRaster(gc_path).read()
 
         # Generate the output request
         out_request = ['wsv', 'raz', 'fire_type', 'hfi', 'hros', 'bros', 'ffc', 'wfc', 'sfc']
@@ -278,7 +278,7 @@ def _testFBP(test_functions: list,
             fuel_type=fuel_type_array, wx_date=wx_date, lat=lat_array, long=long_array,
             elevation=elev_array, slope=slope_array, aspect=aspect_array,
             ws=ws_array, wd=wd, ffmc=ffmc, bui=bui,
-            pc=pc_array, pdf=pdf_array, gfl=gfl_array, gcf=getSeasonGrassCuring(season='summer', province='BC'),
+            pc=pc_array, pdf=pdf_array, gfl=gfl_array, gc=getSeasonGrassCuring(season='summer', province='BC'),
             d0=d0, dj=dj,
             out_request=out_request,
             convert_fuel_type_codes=True,
@@ -323,7 +323,7 @@ if __name__ == '__main__':
     _pc = 50
     _pdf = 50
     _gfl = 0.35
-    _gcf = 80
+    _gc = 80
     _d0 = None
     _dj = None
     _out_request = ['bros', 'wsv', 'raz', 'isi', 'rsi', 'sfc', 'csfi', 'rso', 'cfb', 'hros', 'hfi', 'fire_type', 'fi_class']
@@ -336,7 +336,7 @@ if __name__ == '__main__':
              wx_date=_wx_date, lat=_lat, long=_long,
              elevation=_elevation, slope=_slope, aspect=_aspect,
              ws=_ws, wd=_wd, ffmc=_ffmc, bui=_bui,
-             pc=_pc, pdf=_pdf, gfl=_gfl, gcf=_gcf,
+             pc=_pc, pdf=_pdf, gfl=_gfl, gc=_gc,
              d0=_d0, dj=_dj,
              out_request=_out_request,
              out_folder=_out_folder,

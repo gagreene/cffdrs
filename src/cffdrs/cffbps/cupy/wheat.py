@@ -7,12 +7,13 @@ Copyright (c) 2026 Gregory A. Greene. MIT license, see the repository LICENSE.
 import cupy as cp
 
 from ..common.constants import rosParams
+from ..common.inputs import OMITTED, resolve_gc
 from ..python.equations.wheat import _HIGH_BASE, _HIGH_SCALE, _LOW_BASE, _LOW_SCALE
 
 
 # ---- helpers ----
-def _curing_factor(gcf):
-    curing = _numeric(gcf)
+def _curing_factor(gc):
+    curing = _numeric(gc)
     curing = cp.where((curing >= 20) & (curing <= 100), curing, cp.nan)
     return 1.036 / (1 + 103.989 * cp.exp(-.0996 * (curing - 20)))
 
@@ -36,11 +37,12 @@ def _wheat_variant(fuel_type):
     return cp.clip(cp.asarray(fuel_type, dtype=int) - 30, 0, 2)
 
 
-def effective_wind(fuel_type, ws, wd, slope, aspect, mf, gcf):
+def effective_wind(fuel_type, ws, wd, slope, aspect, mf, gc=OMITTED, *, gcf=OMITTED):
     """Effective 10-m wind (km/h) and TO bearing from raw FROM and downslope."""
+    gc = resolve_gc(gc, gcf, required=True)
     variant, wind, direction, grade, downslope, moisture, curing = cp.broadcast_arrays(
         _wheat_variant(fuel_type), _numeric(ws), _numeric(wd), _numeric(slope),
-        _numeric(aspect), cp.clip(_numeric(mf), 2., 24.), _curing_factor(gcf),
+        _numeric(aspect), cp.clip(_numeric(mf), 2., 24.), _curing_factor(gc),
     )
     grade = cp.where(cp.isfinite(grade) & (downslope == -1), 0., grade)
     safe_grade = cp.clip(grade, 0., 70.)
@@ -97,11 +99,12 @@ def resolve_moisture(temp, rh, cheney_mf_override):
     return cp.clip(cp.where(cp.isfinite(override), override, am60), 2., 24.)
 
 
-def spread_rates(fuel_type, wsv, mf, gcf):
+def spread_rates(fuel_type, wsv, mf, gc=OMITTED, *, gcf=OMITTED):
     """Head and focal-ellipse backing ROS in m/min using effective wind."""
+    gc = resolve_gc(gc, gcf, required=True)
     variant, speed, moisture, cf = cp.broadcast_arrays(
         _wheat_variant(fuel_type), _numeric(wsv), cp.clip(_numeric(mf), 2., 24.),
-        _curing_factor(gcf),
+        _curing_factor(gc),
     )
     wind = cp.where(speed >= 0, speed, cp.nan)
     base = cp.where(

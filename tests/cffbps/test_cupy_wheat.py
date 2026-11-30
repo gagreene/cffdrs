@@ -18,7 +18,8 @@ pytestmark = pytest.mark.filterwarnings('ignore:Wheat consumed load')
 @pytest.mark.parametrize('row', _FIXTURE['class_cases'], ids=lambda row: f"{row['fuel']}-{row['case']}")
 def test_cupy_wheat_pipeline_matches_reference(cupy_core, row):
     model = cupy_core.FBP(cupy_float_type=np.float64)
-    settings = {name: np.nan if value is None else value for name, value in row['inputs'].items()}
+    settings = {'gc' if name == 'gcf' else name: np.nan if value is None else value
+                for name, value in row['inputs'].items()}
     expected = row['cffdrs_outputs']
     model.initialize(**(_BASE | settings), fuel_type=row['fuel'], out_request=list(expected))
     want = [np.nan if value is None else value for value in expected.values()]
@@ -91,13 +92,13 @@ def test_cupy_broadcasts_wheat_raster_outputs_and_keeps_in_place_grass_edits(cup
     model.initialize(**_BASE, fuel_type=30, cheney_mf_override=np.full((1, 3), 8.),
                      out_request=['hros', 'sfc', 'sf', 'fuel_type'])
     np.testing.assert_array_equal(cupy_core.cp.asnumpy(model.gfl), [[.53, .53, .53]])
-    np.testing.assert_array_equal(cupy_core.cp.asnumpy(model.gcf), [[100., 100., 100.]])
+    np.testing.assert_array_equal(cupy_core.cp.asnumpy(model.gc), [[100., 100., 100.]])
     model.gfl[0, 0] = 0.
-    model.gcf[0, 1] = 60.
+    model.gc[0, 1] = 60.
     model.fuel_type = np.array([[30, 31, 32]])
     with np.errstate(all='ignore'):
         head, sfc, sf, codes = model.runFBP()
-    np.testing.assert_array_equal(cupy_core.cp.asnumpy(model.gcf), [[100., 60., 100.]])
+    np.testing.assert_array_equal(cupy_core.cp.asnumpy(model.gc), [[100., 60., 100.]])
     np.testing.assert_array_equal(sfc, [[0., .39, .32]])
     np.testing.assert_array_equal(codes, [[30, 31, 32]])
     assert sf.shape == codes.shape and head[0, 0] == 0.
@@ -150,7 +151,7 @@ def test_cupy_reports_wheat_weather_warnings_before_applying_update(cupy_core):
     with np.errstate(all='ignore'), pytest.warns(WheatInputWarning, match='RH clipped.*2 cell'):
         before = model.runFBP()[0]
     with pytest.warns(WheatInputWarning, match='curing outside.*2 cell'):
-        model.setParams({'rh': 100., 'gcf': 0.})
+        model.setParams({'rh': 100., 'gc': 0.})
     with np.errstate(all='ignore'), pytest.warns(WheatInputWarning, match='curing outside.*2 cell'):
         assert np.isnan(model.runFBP()[0]).all()
     assert np.all(before > 0.)

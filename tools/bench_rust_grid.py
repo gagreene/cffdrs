@@ -32,7 +32,7 @@ def build_grids():
         slope=rng.uniform(0, 60, SHAPE),
         aspect=rng.uniform(0, 360, SHAPE),
         pc=rng.uniform(0, 100, SHAPE),
-        gcf=rng.uniform(0, 100, SHAPE),
+        gc=rng.uniform(0, 100, SHAPE),
         ws=rng.uniform(0, 45, SHAPE),
         wd=rng.uniform(0, 360, SHAPE),
     )
@@ -60,7 +60,7 @@ def run_once(g):
         g['fuel_type'],
         g['lat'], g['long'], g['elevation'],
         g['slope'], g['aspect'],
-        g['pc'], g['gcf'],
+        g['pc'], g['gc'],
         g['ws'], g['wd'],
         SCALARS['wx_date'], SCALARS['ffmc'], SCALARS['bui'],
         SCALARS['pdf'], SCALARS['gfl'], PERCENTILE,

@@ -36,7 +36,7 @@ def gen_test_data(wx_date: int,
                   pc: float | int | None = 50,
                   pdf: float | int | None = 35,
                   gfl: float | int | None = 0.35,
-                  gcf: float | int | None = 80,
+                  gc: float | int | None = 80,
                   dtype=np.float32):
     # ### VERIFY ALL INPUTS
     # Verify wx_date
@@ -96,9 +96,9 @@ def gen_test_data(wx_date: int,
     if not isinstance(gfl, (int, float)):
         raise TypeError('gfl must be either int or float data types')
 
-    # Verify gcf
-    if not isinstance(gcf, (int, float)):
-        raise TypeError('gcf must be either int or float data types')
+    # Verify gc
+    if not isinstance(gc, (int, float)):
+        raise TypeError('gc must be either int or float data types')
 
     # Generate output dataset dictionary
     data_dict = {
@@ -115,7 +115,7 @@ def gen_test_data(wx_date: int,
         'PC': pc,
         'PDF': pdf,
         'GFL': gfl,
-        'cc': gcf
+        'cc': gc
     }
 
     for dset in list(data_dict.keys()):
@@ -141,10 +141,10 @@ if __name__ == '__main__':
     _pc = 0
     _pdf = 0
     _gfl = 0
-    _gcf = 60
+    _gc = 60
 
     # Generate FBP rasters
     gen_test_data(wx_date=_wx_date, lat=_lat, long=_long,
                   elevation=_elevation, slope=_slope, aspect=_aspect,
                   ws=_ws, wd=_wd, ffmc=_ffmc, bui=_bui,
-                  pc=_pc, pdf=_pdf, gfl=_gfl, gcf=_gcf)
+                  pc=_pc, pdf=_pdf, gfl=_gfl, gc=_gc)

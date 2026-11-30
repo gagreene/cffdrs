@@ -18,7 +18,7 @@ SCALAR_GOLDEN = os.path.join(GOLDEN_DIR, "wotton2009_scalar_snapshot.json")
 ARRAY_GOLDEN = os.path.join(GOLDEN_DIR, "raster_array_snapshot.json")
 
 # initialize() defaults, applied when the CSV cell is blank/NA.
-_DEFAULTS = {"pc": 50, "pdf": 35, "gfl": 0.35, "gcf": 80}
+_DEFAULTS = {"pc": 50, "pdf": 35, "gfl": 0.35, "gc": 80}
 
 # Raster fixture: wx_date is scalar (no raster); Dj.tif == day-of-year of this date.
 RASTER_WX_DATE = 20160516
@@ -29,7 +29,7 @@ _RASTER_FILES = {
     "lat": "LAT.tif", "long": "LONG.tif", "elevation": "ELV.tif",
     "slope": "GS.tif", "aspect": "Aspect.tif", "ws": "WS.tif",
     "wd": "WD.tif", "ffmc": "FFMC.tif", "bui": "BUI.tif",
-    "pc": "PC.tif", "pdf": "PDF.tif", "gfl": "GFL.tif", "gcf": "cc.tif",
+    "pc": "PC.tif", "pdf": "PDF.tif", "gfl": "GFL.tif", "gc": "cc.tif",
 }
 
 
@@ -103,7 +103,7 @@ def row_to_kwargs(row: pd.Series, out_request: list[str]) -> dict:
         pc=float(_cell(row, "pc", _DEFAULTS["pc"])),
         pdf=float(_cell(row, "pdf", _DEFAULTS["pdf"])),
         gfl=float(_cell(row, "gfl", _DEFAULTS["gfl"])),
-        gcf=float(_cell(row, "gcf", _DEFAULTS["gcf"])),
+        gc=float(_cell(row, "gcf", _DEFAULTS["gc"])),
         d0=None if d0 is None else int(d0),
         dj=None if dj is None else int(dj),
         out_request=list(out_request),
