@@ -235,7 +235,8 @@ def check_array(input_list: list, *, overrides=()) -> tuple[bool, mask.MaskedArr
     """
     override_grids = [value for value in overrides if isinstance(value, np.ndarray) and value.size != 1]
     if override_grids and not any(isinstance(value, np.ndarray) and value.size != 1 for value in input_list):
-        input_list = [None, *override_grids]
+        shape = np.broadcast_shapes(*(value.shape for value in override_grids))
+        input_list = [np.broadcast_to(0., shape)]
     if any(isinstance(data, np.ndarray) for data in input_list):
         return_array = True
 

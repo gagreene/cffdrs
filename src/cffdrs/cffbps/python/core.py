@@ -482,11 +482,12 @@ class FBP:
         if self.ref_array.size != 1:
             return
         override_names = ('d0', 'dj', 'fmc')
-        overrides = [self._raw.get(name) for name in override_names]
-        if not any(isinstance(value, np.ndarray) and value.size != 1 for value in overrides):
+        overrides = (self._raw.get(name) for name in override_names)
+        grids = [value.shape for value in overrides if isinstance(value, np.ndarray) and value.size != 1]
+        if not grids:
             return
-        self.return_array, self.ref_array, self.ref_int_array = inputs.check_array([], overrides=overrides)
-        shape = self.ref_array.shape
+        shape = np.broadcast_shapes(*grids)
+        self.return_array, self.ref_array, self.ref_int_array = inputs.check_array([np.broadcast_to(0., shape)])
         input_names = (*inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER)
         self._raw = {name: inputs.normalize_single_cell_shape(value, shape) if isinstance(value, np.ndarray) else value
                      for name, value in self._raw.items()}

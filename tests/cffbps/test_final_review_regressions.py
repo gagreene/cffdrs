@@ -106,6 +106,21 @@ def test_old_override_only_python_model_restores_raster_shape(wind):
     restored.set_override('dj', days)
 
 
+def test_old_python_model_restores_broadcastable_date_rasters():
+    d0 = np.ma.array([[160], [170]])
+    dj = np.ma.array([[145, 146, 147]])
+    model = make('python', fuel_type=6, ws=np.array([20.]))
+    model._raw['d0'] = model._d0_supplied = d0
+    model._raw['dj'] = model._dj_supplied = dj
+    restored = pickle.loads(pickle.dumps(model))
+    results = dict(zip(ALL, restored.runFBP(), strict=True))
+    assert results['hros'].shape == (2, 3)
+    np.testing.assert_array_equal(results['nd'], np.abs(dj - d0))
+    for backend in ('python', 'rust'):
+        fresh = make(backend, fuel_type=6, ws=np.array([20.]), d0=d0, dj=dj)
+        np.testing.assert_allclose(fresh.runFBP()[ALL.index('hros')], results['hros'])
+
+
 # ---- raster fuel tests ----
 @pytest.mark.parametrize('fuel', [*range(1, 21), 0, 99, 30, 31, 32])
 def test_scalar_fuel_raster_matches_explicit_fuel_grid(fuel):

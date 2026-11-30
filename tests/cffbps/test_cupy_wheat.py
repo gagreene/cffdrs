@@ -283,6 +283,23 @@ def test_old_cupy_date_only_model_restores_raster_shape(cupy_core, wind, fuel):
     restored.setParams({'d0': days})
 
 
+def test_old_cupy_model_restores_broadcastable_date_rasters(cupy_core):
+    settings = _BASE | {'ws': np.array([20.]), 'ffmc': 90., 'bui': 80.}
+    model = cupy_core.FBP()
+    model.initialize(**settings, fuel_type=6, out_request=['hros', 'nd'])
+    model.d0 = np.array([[160], [170]])
+    model.dj = np.array([[145, 146, 147]])
+    restored = object.__new__(cupy_core.FBP)
+    restored.__setstate__(model.__dict__.copy())
+    fresh = cupy_core.FBP()
+    fresh.initialize(**settings, fuel_type=6, out_request=['hros', 'nd'], d0=model.d0, dj=model.dj)
+    with np.errstate(all='ignore'):
+        hros, nd = restored.runFBP()
+        np.testing.assert_allclose(fresh.runFBP()[0], hros)
+    assert restored.ref_array.shape == hros.shape == (2, 3)
+    np.testing.assert_array_equal(nd, np.abs(model.dj - model.d0))
+
+
 def test_cupy_float32_date_raster_keeps_float32_foliar_results(cupy_core):
     model = cupy_core.FBP(cupy_float_type=np.float32)
     d0 = np.array([141.5, 141.25], dtype=np.float32)

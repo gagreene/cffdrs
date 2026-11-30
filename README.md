@@ -380,9 +380,9 @@ calculated foliar moisture quantities: a value you give is used by every later `
 it, clear it with `None`, or call `initialize` again; anything you do not give is calculated. A given `fmc`
 also gives the matching foliar moisture effect (`fme`), and NaN or masked cells are missing values.
 If the other inputs each have one value, a multi-cell override supplied to
-`initialize` can define the raster shape. When multiple overrides define the
-grid, their rasters must have the same dimensions. Once the grid exists, an
-override can fill it by broadcasting to the grid shape.
+`initialize` can define the raster shape. Multiple override arrays must have
+broadcast-compatible dimensions, and later overrides must broadcast to the
+established grid shape.
 
 In an override **array**, a negative value (please use -1) asks for that cell to be calculated while the other cells
 take your values: `fmc=[95, -1, 110]` gives the cell 0 and 2 values and calculates cell 1 when `calcFMC` (or `runFBP`)

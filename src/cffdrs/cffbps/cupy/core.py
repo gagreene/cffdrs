@@ -786,9 +786,7 @@ class FBP:
         dates = [value for value in (self.d0, self.dj) if isinstance(value, (cp.ndarray, np.ndarray)) and value.size != 1]
         dates_set_shape = dates and not any(value.size != 1 for value in arrays)
         shape_inputs = dates if dates_set_shape else arrays
-        if dates_set_shape:
-            required_shapes = {value.shape for value in dates}
-        if len(required_shapes) > 1:
+        if not dates_set_shape and len(required_shapes) > 1:
             raise ValueError(f'Array dimensions mismatch: {required_shapes}')
 
         if shape_inputs:
@@ -894,9 +892,9 @@ class FBP:
             return
         grids = {value.shape for value in (self.d0, self.dj)
                  if isinstance(value, (np.ndarray, cp.ndarray)) and value.size != 1}
-        if len(grids) != 1:
+        if not grids:
             return
-        shape = grids.pop()
+        shape = np.broadcast_shapes(*grids)
         slots = {*_WHEAT_INPUTS, *valid_outputs, '_raw_wd', '_raw_aspect', '_inverted_wd', '_inverted_aspect',
                  '_fuel_snapshot', '_wheat_mask', 'accel_param', 'bfW', 'bros_cfb', 'brsi', 'c6_blend_cfb',
                  'c6_blend_cfc', 'cf', 'cfros', 'hfros', 'isz', 'percentile_bros_cfb', 'percentile_cfb', 'rsc',
