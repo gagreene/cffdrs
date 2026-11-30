@@ -147,7 +147,7 @@ impl From<PerCell<'_>> for OwnedPerCell {
 ///
 /// Missing values are never defaulted here: a NaN `pct_dead_fir` or
 /// `grass_fuel_load` (even a NaN `Const`) is a missing input in every cell.
-/// The Python package replaces a NaN *scalar* `pdf` / `gfl` / `pc` / `gcf` by
+/// The Python package replaces a NaN *scalar* `pdf` / `gfl` / `pc` / `gc` by
 /// its default (35 / 0.35 / 50 / 80) in `initialize`; callers that mirror it
 /// apply those defaults before building the grid, as the `cffdrs._rust`
 /// binding does.
@@ -422,6 +422,7 @@ struct Pass<'i, 'a> {
 impl Pass<'_, '_> {
     /// The scalar input for cell `i`.
     #[inline]
+    #[allow(deprecated)]
     fn cell(&self, i: usize) -> FbpInput {
         let g = self.input;
         FbpInput {
@@ -439,7 +440,8 @@ impl Pass<'_, '_> {
             pc: g.pct_conifer.at(i),
             pdf: g.pct_dead_fir.at(i),
             gfl: g.grass_fuel_load.map(|v| v.at(i)),
-            gcf: g.grass_curing.map(|v| v.at(i)),
+            gc: g.grass_curing.map(|v| v.at(i)),
+            gcf: None,
             temp: g.temp.map(|v| v.at(i)),
             rh: g.rh.map(|v| v.at(i)),
             cheney_mf_override: g.cheney_mf_override.map(|v| v.at(i)),

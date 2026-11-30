@@ -102,6 +102,7 @@ def build_non_modeled_snapshot() -> dict:
     for code in NON_MODELED_CODES:
         for scenario in scenarios:
             cell = {k: (np.nan if v is None else v) for k, v in scenario["inputs"].items()}
+            cell["gc"] = cell.pop("gcf")
             percentile = cell.pop("percentile_growth")
             overrides = {k: np.array([cell.pop(k)]) for k in ("d0", "dj") if k in cell}
             fbp = FBP()

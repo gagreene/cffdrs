@@ -32,7 +32,7 @@ OVERRIDE_ROUTES = ['initialize', 'argument', 'setParams', 'attribute', 'set_over
 
 # ── updated inputs are normalised exactly like initialised ones (D16f) ────────
 NORMALISED_CASES = [('slope', -1e-7), ('aspect', -1e-6), ('ws', 0), ('ffmc', 0), ('bui', 0),
-                    ('pc', 0), ('pdf', 0), ('gfl', 0), ('gcf', 0)]
+                    ('pc', 0), ('pdf', 0), ('gfl', 0), ('gc', 0)]
 
 # ── no fuel is consumed when the fire does not spread ─────────────────────────
 CONSUMPTION = ['ffc', 'wfc', 'sfc', 'cfc', 'tfc']
@@ -619,7 +619,7 @@ def test_multiprocess_matches_direct_run():
     arrays = dict(
         lat=full(55.0), long=full(-110.0), elevation=full(500), slope=full(10),
         aspect=full(180), ws=full(20), wd=full(0), ffmc=full(90), bui=full(80),
-        pc=full(50), pdf=full(35), gfl=full(0.35), gcf=full(80),
+        pc=full(50), pdf=full(35), gfl=full(0.35), gc=full(80),
     )
     out_req = ['hros', 'hfi', 'fire_type']
 
@@ -1039,7 +1039,7 @@ def test_prepare_inputs_matches_initialize_state():
               ws=np.full((1, 2), 20.0), wd=np.zeros((1, 2)), ffmc=91.0, bui=76.0)
     fbp = FBP()
     fbp.initialize(**kw)
-    p = prepare_inputs(pc=50, pdf=35, gfl=0.35, gcf=80, d0=None, dj=None, out_request=None,
+    p = prepare_inputs(pc=50, pdf=35, gfl=0.35, gc=80, d0=None, dj=None, out_request=None,
                        convert_fuel_type_codes=False, **kw)
     for name, value in p.verified._asdict().items():
         if name == 'ftypes':
@@ -1057,7 +1057,7 @@ def test_prepare_inputs_reports_every_missing_required_parameter():
     with pytest.raises(ValueError, match="Missing required parameters"):
         prepare_inputs(fuel_type=2, wx_date=None, lat=None, long=None, elevation=None, slope=None,
                        aspect=None, ws=None, wd=None, ffmc=None, bui=None, pc=50, pdf=35, gfl=0.35,
-                       gcf=80, d0=None, dj=None, out_request=None, convert_fuel_type_codes=False)
+                       gc=80, d0=None, dj=None, out_request=None, convert_fuel_type_codes=False)
 
 
 # ---- reset tests ----
@@ -1322,7 +1322,7 @@ def test_equations_do_not_mutate_input_arrays():
     ones = np.ma.array([1.0, 1.0, 1.0], mask=False)
     calc_isi_rsi_be(
         fuel_type=fuel_type, ros_params=dict(constants.rosParams),
-        gcf=80.0 * ones, isz=10.0 * ones, sf=ones, pc=50.0 * ones, pdf=35.0 * ones,
+        gc=80.0 * ones, isz=10.0 * ones, sf=ones, pc=50.0 * ones, pdf=35.0 * ones,
         bui=80.0 * ones, fF=0.5 * ones, wd=np.ma.array([0.0, 0.0, 0.0], mask=False),
         aspect=180.0 * ones, ws=20.0 * ones, ref_array=ref_array_in,
     )
@@ -1366,26 +1366,26 @@ def test_unknown_out_request_raises():
         fbp.runFBP()
 
 
-# ── pc/pdf/gfl/gcf NaN-to-default coercion (inputs.py:_coerce) ─────────────────
+# ── pc/pdf/gfl/gc NaN-to-default coercion (inputs.py:_coerce) ─────────────────
 def test_nan_optional_fields_use_documented_defaults():
-    """NaN for pc/pdf/gfl/gcf must be coerced to their documented defaults
+    """NaN for pc/pdf/gfl/gc must be coerced to their documented defaults
     (50, 35, 0.35, 80) by inputs._coerce, not propagate as masked/missing — this is
     called out as deliberate, golden-locked behavior in inputs.py's _coerce
     docstring, but was not actually exercised by any existing test. Asserting the
-    coerced fbp.pc/pdf/gfl/gcf attributes directly (rather than hros/hfi outputs
+    coerced fbp.pc/pdf/gfl/gc attributes directly (rather than hros/hfi outputs
     that don't depend on them for a pure-conifer fuel type) is what actually
     exercises the coercion path."""
     nan = float('nan')
     fbp = FBP()
-    fbp.initialize(fuel_type=2, pc=nan, pdf=nan, gfl=nan, gcf=nan, **BASE_KWARGS)
+    fbp.initialize(fuel_type=2, pc=nan, pdf=nan, gfl=nan, gc=nan, **BASE_KWARGS)
     assert float(np.asarray(fbp.pc).ravel()[0]) == 50
     assert float(np.asarray(fbp.pdf).ravel()[0]) == 35
     assert float(np.asarray(fbp.gfl).ravel()[0]) == 0.35
-    assert float(np.asarray(fbp.gcf).ravel()[0]) == 80
+    assert float(np.asarray(fbp.gc).ravel()[0]) == 80
     assert not np.ma.is_masked(fbp.pc)
     assert not np.ma.is_masked(fbp.pdf)
     assert not np.ma.is_masked(fbp.gfl)
-    assert not np.ma.is_masked(fbp.gcf)
+    assert not np.ma.is_masked(fbp.gc)
 
 
 def test_default_fbp_is_the_dispatching_class():
@@ -1474,8 +1474,8 @@ def test_scalar_parameters_and_replacement_fuel_persist():
 
 def test_in_range_updates_are_untouched():
     fbp = _model()
-    fbp.setParams({'slope': 25, 'aspect': 90, 'gcf': 40})
-    _assert_outputs_equal(fbp.runFBP(), _model(slope=25, aspect=90, gcf=40).runFBP())
+    fbp.setParams({'slope': 25, 'aspect': 90, 'gc': 40})
+    _assert_outputs_equal(fbp.runFBP(), _model(slope=25, aspect=90, gc=40).runFBP())
 
 
 @pytest.mark.parametrize('missing', ['ws', 'wd', 'slope', 'aspect'])

@@ -18,7 +18,7 @@ try:
     _rust = native_fbp_extension()
 except (ImportError, OSError) as error:
     raise ImportError('Rust FBP requires the cffdrs extension: install with pip install cffdrs-fire '
-                      'or build the checkout with uv sync --extra test --extra dev') from error
+                      f'or build the checkout with uv sync --extra test --extra dev. {error}') from error
 
 _INPUTS = (*inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER)
 _ALIASES = {'bfW': 'bfw', 'accel_param': 'accel'}
@@ -80,6 +80,9 @@ class FBP:
     """FBP with Rust calculations and explicit owned-input update routes."""
 
     def __getattr__(self, name):
+        if name == 'gcf':
+            inputs.warn_gcf()
+            name = 'gc'
         if name in _INPUTS and self._grid is not None:
             return self._grid.get(name)
         if name == 'fuel_type' and self._grid is not None:
@@ -99,6 +102,9 @@ class FBP:
         object.__setattr__(self, 'initialized', False)
 
     def __setattr__(self, name, value):
+        if name == 'gcf':
+            inputs.warn_gcf()
+            name = 'gc'
         if name in _UNSUPPORTED:
             raise NotImplementedError(f"{name} is unsupported on Rust FBP; use backend='python'")
         if not name.startswith('_') and self._grid is not None and (
@@ -255,7 +261,7 @@ class FBP:
         next_fuel = self._fuel if fuel is None else fuel
         raw = self._raw | prepared.raw
         values = prepared.values.copy()
-        for name in ('gfl', 'gcf'):
+        for name in ('gfl', 'gc'):
             if name in values or fuel is not None:
                 values[name] = self._grass_input(name, raw, next_fuel)
         native_values = {name: self._input_boundary(name, value, shape, prepared.fuel_mask)
@@ -374,13 +380,14 @@ class FBP:
 
     def initialize(self, fuel_type=None, wx_date=None, lat=None, long=None, elevation=None,
                    slope=None, aspect=None, ws=None, wd=None, ffmc=None, bui=None,
-                   pc=50, pdf=35, gfl=inputs.OMITTED, gcf=inputs.OMITTED, d0=None, dj=None, out_request=None,
+                   pc=50, pdf=35, gfl=inputs.OMITTED, gc=inputs.OMITTED, d0=None, dj=None, out_request=None,
                    convert_fuel_type_codes=False, percentile_growth=50, threads=1, fmc=None, *,
-                   out_of_range='error', temp=None, rh=None, cheney_mf_override=None):
+                   out_of_range='error', temp=None, rh=None, cheney_mf_override=None, gcf=inputs.OMITTED):
+        gc = inputs.resolve_gc(gc, gcf)
         prepared = inputs.prepare_inputs(
             fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
             slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf,
-            gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
+            gfl=gfl, gc=gc, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
             convert_fuel_type_codes=convert_fuel_type_codes, out_of_range=out_of_range, copy_inputs=True,
             temp=temp, rh=rh, cheney_mf_override=cheney_mf_override)
         verified = prepared.verified
@@ -393,7 +400,7 @@ class FBP:
         model_inputs = {name: getattr(verified, name) for name in inputs.MODEL_INPUTS}
         model_inputs.update({name: prepared.raw[name] for name in inputs.WHEAT_WEATHER})
         native = model_inputs | {name: self._grass_input(name, prepared.raw, verified.fuel_type)
-                                 for name in ('gfl', 'gcf')}
+                                 for name in ('gfl', 'gc')}
         values = {name: self._input_boundary(name, value, shape, fuel_mask) for name, value in native.items()}
         overrides = {name: getattr(verified, name) for name in ('d0', 'dj', 'fmc')}
         # Keep the native projection available for scalar mask provenance.
@@ -461,6 +468,9 @@ class FBP:
 
     def set(self, name, value):
         self._require()
+        if name == 'gcf':
+            inputs.warn_gcf()
+            name = 'gc'
         if name in ('wd_in', 'aspect_in'):
             name = name.removesuffix('_in')
         if name in ('d0', 'dj', 'fmc'):
@@ -496,6 +506,7 @@ class FBP:
             object.__setattr__(self, name, value)
 
     def setParams(self, set_dict):
+        set_dict = inputs.normalize_gc_updates(set_dict)
         overrides = inputs.verify_parameter_updates(set_dict)
         input_updates = {name: value for name, value in set_dict.items() if name in _INPUTS or name == 'fuel_type'}
         injections = {

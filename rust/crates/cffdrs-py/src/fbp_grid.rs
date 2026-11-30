@@ -6,9 +6,29 @@ use cffdrs_fire::field::Field;
 use cffdrs_fire::grid::{GridInput, PerCell};
 use cffdrs_fire::stage::Stage;
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyDeprecationWarning, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
+use std::convert::Infallible;
+
+/// Preserve the distinction between an omitted argument and explicit Python `None`.
+struct GridArgument<'py>(Option<Bound<'py, PyAny>>);
+
+impl<'py> GridArgument<'py> {
+    fn required(&self, name: &str) -> PyResult<&Bound<'py, PyAny>> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| PyTypeError::new_err(format!("missing required argument: '{name}'")))
+    }
+}
+
+impl<'py> FromPyObject<'_, 'py> for GridArgument<'py> {
+    type Error = Infallible;
+
+    fn extract(value: Borrowed<'_, 'py, PyAny>) -> Result<Self, Self::Error> {
+        Ok(Self(Some(value.to_owned())))
+    }
+}
 
 /// A scalar remains constant; an array is copied in logical C order.
 pub(crate) enum Snapshot {
@@ -74,12 +94,20 @@ pub(crate) struct FbpGrid {
 
 #[pymethods]
 impl FbpGrid {
+    #[classattr]
+    const SUPPORTS_GC: bool = true;
+
     fn apply_inputs(
         &mut self,
         py: Python<'_>,
         codes: &Bound<'_, PyAny>,
         updates: &Bound<'_, PyDict>,
     ) -> PyResult<()> {
+        if updates.contains("gc")? && updates.contains("gcf")? {
+            return Err(PyTypeError::new_err(
+                "Specify only gc or its deprecated alias gcf",
+            ));
+        }
         let codes = if codes.is_none() {
             None
         } else {
@@ -97,7 +125,7 @@ impl FbpGrid {
             let input = match name.as_str() {
                 "wd" => Field::WdIn,
                 "aspect" => Field::AspectIn,
-                _ => field(&name)?,
+                _ => field(py, &name)?,
             };
             let snapshot = if value.is_none() {
                 None
@@ -124,7 +152,7 @@ impl FbpGrid {
     }
 
     fn get<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
-        let field = field(name)?;
+        let field = field(py, name)?;
         let values = py
             .detach(|| self.grid.get(field))
             .map_err(|e| stage_error(py, &e, &self.shape))?;
@@ -137,18 +165,19 @@ impl FbpGrid {
 
     #[new]
     #[pyo3(signature = (
-        fuel_type, lat, long, elevation, slope, aspect, pc, pdf, gfl, gcf,
-        ws, wd, ffmc, bui, wx_date, percentile_growth=50.0, d0=None, dj=None, fmc=None,
+        fuel_type, lat, long, elevation, slope, aspect, pc, pdf, gfl, gc=GridArgument(None),
+        ws=GridArgument(None), wd=GridArgument(None), ffmc=GridArgument(None), bui=GridArgument(None),
+        wx_date=None, percentile_growth=50.0, d0=None, dj=None, fmc=None,
         out_request=None, stages=None, keep=None, threads=1, *,
-        temp=None, rh=None, cheney_mf_override=None
+        temp=None, rh=None, cheney_mf_override=None, gcf=GridArgument(None)
     ))]
     #[allow(
         clippy::too_many_arguments,
         clippy::too_many_lines,
         clippy::needless_pass_by_value
     )]
-    fn new(
-        py: Python<'_>,
+    fn new<'py>(
+        py: Python<'py>,
         fuel_type: &Bound<'_, PyAny>,
         lat: &Bound<'_, PyAny>,
         long: &Bound<'_, PyAny>,
@@ -158,12 +187,12 @@ impl FbpGrid {
         pc: &Bound<'_, PyAny>,
         pdf: &Bound<'_, PyAny>,
         gfl: &Bound<'_, PyAny>,
-        gcf: &Bound<'_, PyAny>,
-        ws: &Bound<'_, PyAny>,
-        wd: &Bound<'_, PyAny>,
-        ffmc: &Bound<'_, PyAny>,
-        bui: &Bound<'_, PyAny>,
-        wx_date: i64,
+        gc: GridArgument<'py>,
+        ws: GridArgument<'py>,
+        wd: GridArgument<'py>,
+        ffmc: GridArgument<'py>,
+        bui: GridArgument<'py>,
+        wx_date: Option<i64>,
         percentile_growth: f64,
         d0: Option<&Bound<'_, PyAny>>,
         dj: Option<&Bound<'_, PyAny>>,
@@ -175,11 +204,23 @@ impl FbpGrid {
         temp: Option<&Bound<'_, PyAny>>,
         rh: Option<&Bound<'_, PyAny>>,
         cheney_mf_override: Option<&Bound<'_, PyAny>>,
+        gcf: GridArgument<'py>,
     ) -> PyResult<Self> {
+        if gcf.0.is_some() {
+            if gc.0.is_some() {
+                return Err(PyTypeError::new_err(
+                    "Specify only gc or its deprecated alias gcf",
+                ));
+            }
+            warn_gcf(py)?;
+        }
+        let gc = gc.0.as_ref().or(gcf.0.as_ref());
+        let wx_date =
+            wx_date.ok_or_else(|| PyTypeError::new_err("missing required argument: 'wx_date'"))?;
         let threads = usize::try_from(threads).map_err(|_| {
             PyValueError::new_err("threads must be 0 (all cores) or a positive count")
         })?;
-        let outputs = requested_fields(out_request, &DEFAULT_OUTPUTS)?;
+        let outputs = requested_fields(py, out_request, &DEFAULT_OUTPUTS)?;
         let planned = stages.map_or_else(
             || Ok(Stage::ALL.to_vec()),
             |names| {
@@ -192,7 +233,7 @@ impl FbpGrid {
         let keep = keep
             .unwrap_or_default()
             .iter()
-            .map(|name| field(name))
+            .map(|name| field(py, name))
             .collect::<PyResult<Vec<_>>>()?;
         let (mut fuel, fuel_shape) = fuel_snapshot(py, fuel_type)?;
         let inputs = [
@@ -203,10 +244,10 @@ impl FbpGrid {
             ("aspect", aspect),
             ("pc", pc),
             ("pdf", pdf),
-            ("ws", ws),
-            ("wd", wd),
-            ("ffmc", ffmc),
-            ("bui", bui),
+            ("ws", ws.required("ws")?),
+            ("wd", wd.required("wd")?),
+            ("ffmc", ffmc.required("ffmc")?),
+            ("bui", bui.required("bui")?),
         ]
         .into_iter()
         .map(|(name, value)| Ok((name, Snapshot::read(py, value)?)))
@@ -216,7 +257,7 @@ impl FbpGrid {
         let fmc = fmc.map(|v| Snapshot::read(py, v)).transpose()?;
         let optional = [
             ("gfl", Some(gfl)),
-            ("gcf", Some(gcf)),
+            ("gc", gc),
             ("temp", temp),
             ("rh", rh),
             ("cheney_mf_override", cheney_mf_override),
@@ -340,7 +381,7 @@ impl FbpGrid {
     }
 
     fn set(&mut self, py: Python<'_>, name: &str, values: &Bound<'_, PyAny>) -> PyResult<()> {
-        let field = field(name)?;
+        let field = field(py, name)?;
         let values = Snapshot::read(py, values)?;
         values.check_shape(name, &self.shape)?;
         py.detach(|| match values {
@@ -417,7 +458,10 @@ fn check_shape(name: &str, found: &[usize], expected: &[usize]) -> PyResult<()> 
     Ok(())
 }
 
-fn field(name: &str) -> PyResult<Field> {
+fn field(py: Python<'_>, name: &str) -> PyResult<Field> {
+    if name == "gcf" {
+        warn_gcf(py)?;
+    }
     Field::from_name(name).ok_or_else(|| {
         PyValueError::new_err(format!(
             "unknown field {name:?}; valid names: {}",
@@ -438,10 +482,14 @@ fn fuel_snapshot(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<(Vec<i32>
     Ok((readonly.as_array().iter().copied().collect(), shape))
 }
 
-fn requested_fields(names: Option<Vec<String>>, default: &[Field]) -> PyResult<Vec<Field>> {
+fn requested_fields(
+    py: Python<'_>,
+    names: Option<Vec<String>>,
+    default: &[Field],
+) -> PyResult<Vec<Field>> {
     names.map_or_else(
         || Ok(default.to_vec()),
-        |names| names.iter().map(|name| field(name)).collect(),
+        |names| names.iter().map(|name| field(py, name)).collect(),
     )
 }
 
@@ -462,4 +510,13 @@ fn stage_error(py: Python<'_>, error: &StageError, shape: &[usize]) -> PyErr {
     } else {
         PyValueError::new_err(error.to_string())
     }
+}
+
+fn warn_gcf(py: Python<'_>) -> PyResult<()> {
+    PyErr::warn(
+        py,
+        &py.get_type::<PyDeprecationWarning>(),
+        c"gcf is deprecated and will be removed in the next release. Use gc instead.",
+        1,
+    )
 }

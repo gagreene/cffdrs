@@ -1,0 +1,118 @@
+"""Grass curing uses the same values and defaults through both names."""
+
+import pickle
+from warnings import catch_warnings, simplefilter
+
+import numpy as np
+import pytest
+from test_cupy_consumption import cupy_core as cupy_core
+
+from cffdrs import _rust
+from cffdrs.cffbps import FBP as AutoFBP
+from cffdrs.cffbps.common import inputs
+from cffdrs.cffbps.common.input_ranges import InputRangeError, validate_input_range
+from cffdrs.cffbps.python import FBP as PythonFBP
+from cffdrs.cffbps.python import fbpMultiprocessArray
+from cffdrs.cffbps.python.equations import wheat
+from cffdrs.cffbps.rust import FBP as RustFBP
+
+_SITE = dict(wx_date=20230701, lat=55., long=-110., elevation=500., slope=20., aspect=180.,
+             ws=20., wd=270., ffmc=90., bui=80.)
+_WARNING = 'gcf.*deprecated.*next release.*gc'
+
+
+# ---- helpers ----
+def _build(backend, cupy_core, **options):
+    model = {'python': PythonFBP, 'rust': RustFBP, 'auto': AutoFBP, 'cupy': cupy_core.FBP}[backend]()
+    if backend == 'auto':
+        options['backend'] = 'python'
+    model.initialize(fuel_type=np.array([14, 30]), cheney_mf_override=8., gfl=.4,
+                     out_request=['hros', 'hfi', 'sfc'], **_SITE, **options)
+    return model
+
+
+# ---- aliases ----
+@pytest.mark.parametrize('backend', ('python', 'rust', 'auto', 'cupy'))
+def test_grass_curing_initialization_and_update_aliases(backend, cupy_core):
+    with catch_warnings(), np.errstate(all='ignore'):
+        simplefilter('error', DeprecationWarning)
+        model = _build(backend, cupy_core, gc=60.)
+        baseline = model.runFBP()
+        with pytest.warns(DeprecationWarning, match=_WARNING):
+            alias = _build(backend, cupy_core, gcf=60.)
+        np.testing.assert_allclose(alias.runFBP(), baseline)
+        np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gc), 60.)
+        with pytest.warns(DeprecationWarning, match=_WARNING):
+            np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gcf), 60.)
+        with pytest.warns(DeprecationWarning, match=_WARNING):
+            alias.gcf = 70.
+        np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gc), 70.)
+        with pytest.warns(DeprecationWarning, match=_WARNING):
+            alias.setParams({'gcf': 75.})
+        np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gc), 75.)
+        with pytest.raises(TypeError, match='gcf.*gc|gc.*gcf'):
+            alias.setParams({'gc': 55., 'gcf': 65.})
+        np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gc), 75.)
+        with pytest.warns(DeprecationWarning, match=_WARNING):
+            alias.setParams({'gcf': None})
+        np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gc), [80., 100.])
+        with pytest.raises(TypeError, match='gc.*gcf'):
+            _build(backend, cupy_core, gc=None, gcf=60.)
+
+
+def test_native_grid_accepts_both_curing_names():
+    arguments = dict(fuel_type=14, pc=50., pdf=35., gfl=.35, **_SITE)
+    grid = _rust.FbpGrid(**arguments, gc=60.)
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        legacy = _rust.FbpGrid(**arguments, gcf=60.)
+    assert grid.get('gc').item() == legacy.get('gc').item() == 60.
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        legacy.apply_inputs(None, {'gcf': 75.})
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        assert legacy.get('gcf').item() == 75.
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        defaulted = _rust.FbpGrid(**arguments, gcf=None)
+    assert defaulted.get('gc').item() == 80.
+    with pytest.raises(TypeError, match='gc.*gcf'):
+        _rust.FbpGrid(**arguments, gc=None, gcf=60.)
+
+
+def test_multiprocessing_and_wheat_equations_accept_deprecated_curing():
+    options = dict(fuel_type=np.array([[[14, 30]]]), gfl=.4, cheney_mf_override=8.,
+                   out_request=['hros', 'hfi'], num_processors=2, block_size=1, **_SITE)
+    expected = fbpMultiprocessArray(**options, gc=60.)
+    with pytest.warns(DeprecationWarning, match=_WARNING) as warnings:
+        legacy = fbpMultiprocessArray(**options, gcf=60.)
+    assert len(warnings) == 1
+    np.testing.assert_allclose(legacy, expected)
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        actual = wheat.spread_rates(31, 20., 8., gcf=60.)
+    np.testing.assert_array_equal(actual, wheat.spread_rates(31, 20., 8., gc=60.))
+
+
+def test_python_loads_persisted_legacy_curing_state(cupy_core):
+    model = _build('python', cupy_core, gc=np.array([60., 75.]))
+    expected = model.runFBP()
+    state = model.__dict__
+    state['_gcf'] = state.pop('_gc')
+    for suffix in ('', '_omitted', '_scalar_nan'):
+        state['_raw']['gcf' + suffix] = state['_raw'].pop('gc' + suffix)
+    restored = pickle.loads(pickle.dumps(model))
+    np.testing.assert_allclose(restored.gc, [60., 75.])
+    np.testing.assert_allclose(restored.runFBP(), expected)
+
+
+def test_deep_input_helpers_preserve_deprecated_curing_and_validation():
+    options = dict(fuel_type=14, pc=50, pdf=35, gfl=.35, d0=None, dj=None, out_request=None,
+                   convert_fuel_type_codes=False, **_SITE)
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        verified = inputs.verify_inputs(**options, gcf=60.)
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        np.testing.assert_array_equal(verified.gcf, verified.gc)
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        prepared = inputs.prepare_inputs(**options, gcf=60.)
+    np.testing.assert_array_equal(prepared.verified.gc, verified.gc)
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        np.testing.assert_array_equal(inputs.normalize_input('gcf', 0.), [.1])
+    with pytest.warns(DeprecationWarning, match=_WARNING), pytest.raises(InputRangeError, match='gc'):
+        validate_input_range('gcf', np.ma.array([120.]), shape=(1,))

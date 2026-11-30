@@ -172,7 +172,7 @@ pub(crate) fn checked_grid<'a>(
     ];
     let grass = [
         (Field::Gfl, &mut checked.grass_fuel_load),
-        (Field::Gcf, &mut checked.grass_curing),
+        (Field::Gc, &mut checked.grass_curing),
     ];
     for (i, (field, p)) in fields.iter().enumerate() {
         if let Some(adjusted) = check(*field, **p, input.fuel_type)? {
@@ -201,7 +201,7 @@ pub(crate) fn rule(field: Field) -> Option<Rule> {
         Field::Aspect | Field::AspectIn => Rule("aspect", 0.0, Some(360.0), 5e-5),
         Field::Bui => Rule("bui", 0.0, None, 1e-6),
         Field::Ffmc => Rule("ffmc", 0.0, Some(101.0), 1e-5),
-        Field::Gcf => Rule("gcf", 0.0, Some(100.0), 1e-5),
+        Field::Gc => Rule("gc", 0.0, Some(100.0), 1e-5),
         Field::Gfl => Rule("gfl", 0.0, None, 1e-6),
         Field::Lat => Rule("lat", -90.0, Some(90.0), 5e-5),
         Field::Long => Rule("long", -180.0, Some(180.0), 5e-5),

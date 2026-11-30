@@ -34,7 +34,7 @@ const WD: usize = 10;
 #[derive(Clone)]
 struct Data {
     fuel: Vec<i32>,
-    /// lat, long, elevation, slope, aspect, pc, pdf, gfl, gcf, ws, wd, ffmc, bui
+    /// lat, long, elevation, slope, aspect, pc, pdf, gfl, gc, ws, wd, ffmc, bui
     cols: [Vec<f64>; 13],
     wx_date: i64,
 }
@@ -44,8 +44,6 @@ impl Data {
     fn cell(&self, i: usize, percentile: f64) -> FbpInput {
         let c = &self.cols;
         FbpInput {
-            fuel_type: self.fuel[i],
-            wx_date: self.wx_date,
             lat: c[0][i],
             long: c[1][i],
             elevation: c[2][i],
@@ -58,7 +56,7 @@ impl Data {
             pc: c[5][i],
             pdf: c[6][i],
             gfl: Some(c[7][i]),
-            gcf: Some(c[8][i]),
+            gc: Some(c[8][i]),
             temp: None,
             rh: None,
             cheney_mf_override: None,
@@ -67,6 +65,7 @@ impl Data {
             dj_override: None,
             fmc_override: None,
             hros_override: None,
+            ..FbpInput::new(self.fuel[i], self.wx_date)
         }
     }
 
@@ -173,7 +172,7 @@ fn data(n: usize, fuels: &[i32]) -> Data {
         col(5, 100.0, 0.0),   // pc
         col(6, 100.0, 0.0),   // pdf
         col(7, 1.0, 0.0),     // gfl
-        col(8, 100.0, 0.0),   // gcf (0 at some cells)
+        col(8, 100.0, 0.0),   // gc (0 at some cells)
         col(9, 47.0, 0.0),    // ws
         col(10, 360.0, 0.0),  // wd
         col(11, 26.0, 70.0),  // ffmc
@@ -950,12 +949,12 @@ fn input_range_endpoints_and_adjacent_values() {
         (Field::Pc, 0.0, Some(100.0), 1e-5),
         (Field::Pdf, 0.0, Some(100.0), 1e-5),
         (Field::Gfl, 0.0, None, 1e-6),
-        (Field::Gcf, 0.0, Some(100.0), 1e-5),
+        (Field::Gc, 0.0, Some(100.0), 1e-5),
     ] {
         let lower = low - tol;
         let expected = match field {
             Field::Long => low.abs(),
-            Field::Gcf => 0.1,
+            Field::Gc => 0.1,
             _ => low,
         };
         for accepted in [low, lower] {
@@ -1414,7 +1413,7 @@ fn normalisation_is_idempotent() {
         Field::Slope,
         Field::AspectIn,
         Field::Long,
-        Field::Gcf,
+        Field::Gc,
         Field::Pc,
     ]);
     let a = planned(&raw, 90.0, &outputs(), 1);

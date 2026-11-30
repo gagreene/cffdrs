@@ -27,7 +27,8 @@ from datetime import datetime as dt
 
 from ..common.constants import WHEAT_CODES, WHEAT_CONSUMED_LOADS, WHEAT_MISSING_OUTPUTS
 from ..common.constants import fbpFTCode_AlphaToNum_LUT as _CPU_FUEL_CODES
-from ..common.inputs import WHEAT_CHECKS, WHEAT_STAGE_CHECKS, WheatInputWarning
+from ..common.inputs import OMITTED, WHEAT_CHECKS, WHEAT_STAGE_CHECKS, WheatInputWarning
+from ..common.inputs import normalize_gc_updates, resolve_gc, warn_gcf
 
 try:
     import cupy as cp
@@ -42,7 +43,7 @@ except ImportError as exc:  # pragma: no cover - depends on optional GPU stack
 from . import wheat
 
 _WHEAT_INPUTS = frozenset({
-    'fuel_type', 'temp', 'rh', 'cheney_mf_override', 'gfl', 'gcf', 'ffmc', 'bui',
+    'fuel_type', 'temp', 'rh', 'cheney_mf_override', 'gfl', 'gc', 'ffmc', 'bui',
     'lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'pc', 'pdf',
 })
 
@@ -113,7 +114,7 @@ def _testFBP(test_functions: list,
              pc: Optional[Union[float, int, cp.ndarray]] = 50,
              pdf: Optional[Union[float, int, cp.ndarray]] = 35,
              gfl: Optional[Union[float, int, cp.ndarray]] = 0.35,
-             gcf: Optional[Union[float, int, cp.ndarray]] = 80,
+             gc: Optional[Union[float, int, cp.ndarray]] = 80,
              d0: Optional[int] = None,
              dj: Optional[int] = None,
              out_request: Optional[list[str]] = None,
@@ -135,7 +136,7 @@ def _testFBP(test_functions: list,
     :param pc: Percent conifer (%, value from 0-100)
     :param pdf: Percent dead fir (%, value from 0-100)
     :param gfl: Grass fuel load (kg/m^2)
-    :param gcf: Grass curing factor (%, value from 0-100)
+    :param gc: Grass curing factor (%, value from 0-100)
     :param d0: Julian date of minimum foliar moisture content (if None, calculated internally)
     :param dj: Julian date of day being modelled (if None, calculated internally)
     :param out_request: Tuple or list of CFFBPS output variables
@@ -217,7 +218,7 @@ def _testFBP(test_functions: list,
     # Put inputs into list
     input_data = [wx_date, lat, long,
                   elevation, slope, aspect, ws, wd, ffmc, bui,
-                  pc, pdf, gfl, gcf, d0, dj, out_request]
+                  pc, pdf, gfl, gc, d0, dj, out_request]
 
     # ### Test non-raster modelling
     if any(var in test_functions for var in ['numeric', 'all']):
@@ -262,7 +263,7 @@ def _testFBP(test_functions: list,
             'pc': os.path.join(input_folder, 'PC.tif'),
             'pdf': os.path.join(input_folder, 'PDF.tif'),
             'gfl': os.path.join(input_folder, 'GFL.tif'),
-            'gcf': os.path.join(input_folder, 'cc.tif'),
+            'gc': os.path.join(input_folder, 'cc.tif'),
         }
 
         # Create a reference raster profile for final raster outputs
@@ -279,7 +280,7 @@ def _testFBP(test_functions: list,
             slope=raster_data['slope'], aspect=raster_data['aspect'],
             ws=raster_data['ws'], wd=raster_data['wd'], ffmc=raster_data['ffmc'],
             bui=raster_data['bui'], pc=raster_data['pc'], pdf=raster_data['pdf'],
-            gfl=raster_data['gfl'], gcf=raster_data['gcf'],
+            gfl=raster_data['gfl'], gc=raster_data['gc'],
             d0=d0, dj=dj,
             out_request=out_request,
             convert_fuel_type_codes=False
@@ -320,7 +321,7 @@ def _testFBP(test_functions: list,
             'pc': os.path.join(multiprocess_folder, 'PC.tif'),
             'pdf': os.path.join(multiprocess_folder, 'PDF.tif'),
             'gfl': os.path.join(multiprocess_folder, 'GFL.tif'),
-            # 'gcf': os.path.join(multiprocess_folder, 'cc.tif'),
+            # 'gc': os.path.join(multiprocess_folder, 'cc.tif'),
         }
 
         # Create a reference raster profile for final raster outputs
@@ -349,7 +350,7 @@ def _testFBP(test_functions: list,
             slope=raster_data['slope'], aspect=raster_data['aspect'],
             ws=raster_data['ws'], wd=wd, ffmc=ffmc,
             bui=bui, pc=raster_data['pc'], pdf=raster_data['pdf'],
-            gfl=raster_data['gfl'], gcf=getSeasonGrassCuring(season='summer', province='BC'),
+            gfl=raster_data['gfl'], gc=getSeasonGrassCuring(season='summer', province='BC'),
             d0=d0, dj=dj,
             out_request=out_request,
             convert_fuel_type_codes=True
@@ -459,7 +460,7 @@ class FBP:
         self.pc = cp.array([0], dtype=self.cupy_float_type)
         self.pdf = cp.array([0], dtype=self.cupy_float_type)
         self.gfl = cp.array([0], dtype=self.cupy_float_type)
-        self.gcf = cp.array([0], dtype=self.cupy_float_type)
+        self.gc = cp.array([0], dtype=self.cupy_float_type)
         self.d0 = cp.array([0], dtype=self.cupy_float_type)  # For FMC calculations
         self.dj = cp.array([0], dtype=self.cupy_float_type)  # For FMC calculations
         self.out_request = cp.array([0], dtype=self.cupy_float_type)
@@ -632,6 +633,15 @@ class FBP:
                 value = cp.where(self._wheat_mask, head, proposed)
         object.__setattr__(self, name, value)
 
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        if 'gcf' in self.__dict__:
+            self.__dict__['gc'] = self.__dict__.pop('gcf')
+        sources = self.__dict__.get('_grass_sources', {})
+        if 'gcf' in sources:
+            self._grass_sources = sources.copy()
+            self._grass_sources['gc'] = self._grass_sources.pop('gcf')
+
     def _calc_directional_cfb(self, ros: cp.ndarray) -> cp.ndarray:
         """
         Calculate CFB from one completed directional ROS using CuPy.
@@ -733,7 +743,7 @@ class FBP:
             self.fuel_type, self.lat, self.long,
             self.elevation, self.slope, self.aspect,
             self.ws, self.wd, self.ffmc, self.bui,
-            self.pc, self.pdf, self.gfl, self.gcf
+            self.pc, self.pdf, self.gfl, self.gc
         ]
         if self._wheat_mask is not None:
             input_list.extend((self.temp, self.rh, self.cheney_mf_override))
@@ -780,7 +790,7 @@ class FBP:
     def _grass_inputs(self, fuel, sources):
         cells = cp.isin(fuel, cp.asarray(WHEAT_CODES))
         load, load_omitted = sources['gfl']
-        curing, curing_omitted = sources['gcf']
+        curing, curing_omitted = sources['gc']
         load_omitted = cp.asarray(load_omitted)
         curing_omitted = cp.asarray(curing_omitted)
         default_load = self._wheat_load_default(fuel)
@@ -833,7 +843,7 @@ class FBP:
             self._warn_count(cells & am60 & cp.isfinite(rh) & ((rh < 0) | (rh > 100)), 'RH clipped to 0-100%')
             self._warn_count(cells & cp.isfinite(resolved) & ((resolved < 2) | (resolved > 24)), 'Mf clipped to 2-24%')
         if 'curing' in checks:
-            source, omitted = sources['gcf']
+            source, omitted = sources['gc']
             curing = cp.where(cp.asarray(omitted), 100., source) if live_grass is None else live_grass[1]
             self._warn_count(cells & cp.isfinite(curing) & ((curing < 20) | (curing > 100)),
                              'curing outside 20-100%')
@@ -940,7 +950,7 @@ class FBP:
                 if not in_place_fuel and self.convert_fuel_type_codes:
                     value = convert_grid_codes(value)
             elif name not in ('temp', 'rh', 'cheney_mf_override') or value is not None:
-                if value is None and name in ('gfl', 'gcf'):
+                if value is None and name in ('gfl', 'gc'):
                     value = .35 if name == 'gfl' else 80.
                 value = _device_input(value, self.cupy_float_type)
             if value is not None and value.size == 1:
@@ -967,13 +977,13 @@ class FBP:
         had_wheat = getattr(self, '_has_used_wheat', getattr(self, '_use_raw_bearings', False))
         if had_wheat or has_wheat:
             expected_grass = self._grass_inputs(previous_fuel, grass)
-            for name, expected in zip(('gfl', 'gcf'), expected_grass, strict=True):
+            for name, expected in zip(('gfl', 'gc'), expected_grass, strict=True):
                 if name not in updates:
                     current = getattr(self, name)
                     changed = (current != expected) & ~(cp.isnan(current) & cp.isnan(expected))
                     source, omitted = grass[name]
                     grass[name] = cp.where(changed, current, source), cp.where(changed, False, omitted)
-        for name in ('gfl', 'gcf'):
+        for name in ('gfl', 'gc'):
             if name in updates:
                 grass[name] = values[name], updates[name] is None
         if has_wheat:
@@ -1036,7 +1046,7 @@ class FBP:
             val = getattr(self, attr)
             setattr(self, attr, _device_input(val, self.cupy_float_type))
 
-        for attr, default in [('pc', 50), ('pdf', 35), ('gfl', 0.35), ('gcf', 80)]:
+        for attr, default in [('pc', 50), ('pdf', 35), ('gfl', 0.35), ('gc', 80)]:
             val = getattr(self, attr)
             if val is None:
                 val = default
@@ -1061,7 +1071,7 @@ class FBP:
         if pending:
             self._report_wheat_inputs(self.fuel_type, self._grass_sources,
                                       (self.temp, self.rh, self.cheney_mf_override), pending,
-                                      live_grass=(self.gfl, self.gcf))
+                                      live_grass=(self.gfl, self.gc))
             self._wheat_warned.update(pending)
 
     def _wheat_load(self):
@@ -1080,7 +1090,7 @@ class FBP:
 
     def _write_grass_inputs(self):
         values = self._grass_inputs(self.fuel_type, self._grass_sources)
-        for name, value in zip(('gfl', 'gcf'), values, strict=True):
+        for name, value in zip(('gfl', 'gc'), values, strict=True):
             object.__setattr__(self, name, cp.broadcast_to(value, self.ref_array.shape).copy())
 
     def calcAccelParam(self) -> None:
@@ -1393,9 +1403,9 @@ class FBP:
 
         # Handle O1a/b (ftype 14 and 15) curing factor logic
         cf = cp.where(
-            self.gcf < 58.8,
-            0.005 * (cp.exp(0.061 * self.gcf) - 1),
-            0.176 + 0.02 * (self.gcf - 58.8)
+            self.gc < 58.8,
+            0.005 * (cp.exp(0.061 * self.gc) - 1),
+            0.176 + 0.02 * (self.gc - 58.8)
         )
 
         # Compute RSZ
@@ -1513,7 +1523,7 @@ class FBP:
             cells = self._wheat_mask
             wind, bearing = wheat.effective_wind(
                 ft, self.ws, self._raw_wd, self.slope, self._raw_aspect,
-                self._wheat_moisture(), self.gcf,
+                self._wheat_moisture(), self.gc,
             )
             self.wsv = cp.where(cells, wind.astype(self.cupy_float_type), self.wsv)
             self.raz = cp.where(cells, bearing.astype(self.cupy_float_type), self.raz)
@@ -1577,7 +1587,7 @@ class FBP:
         )
         if self._wheat_mask is not None:
             cells = self._wheat_mask
-            head, back = wheat.spread_rates(ft, self.wsv, self._wheat_moisture(), self.gcf)
+            head, back = wheat.spread_rates(ft, self.wsv, self._wheat_moisture(), self.gc)
             barrier = self._wheat_load() == 0
             head = cp.where(barrier, 0., head).astype(self.cupy_float_type)
             back = cp.where(barrier, 0., back).astype(self.cupy_float_type)
@@ -1831,6 +1841,16 @@ class FBP:
 
         return
 
+    @property
+    def gcf(self):
+        warn_gcf()
+        return self.gc
+
+    @gcf.setter
+    def gcf(self, value):
+        warn_gcf()
+        self.gc = value
+
     def getCBH_CFL(self,
                    cbh_override: Optional[Union[float, cp.ndarray, np.ndarray]] = None,
                    cfl_override: Optional[Union[float, cp.ndarray, np.ndarray]] = None) -> None:
@@ -2010,14 +2030,14 @@ class FBP:
                    pc: Optional[Union[float, int, cp.ndarray]] = 50,
                    pdf: Optional[Union[float, int, cp.ndarray]] = 35,
                    gfl: Optional[Union[float, int, cp.ndarray]] = None,
-                   gcf: Optional[Union[float, int, cp.ndarray]] = None,
+                   gc=OMITTED,
                    d0: Optional[int] = None,
                    dj: Optional[int] = None,
                    out_request: Optional[Union[list, tuple]] = None,
                    convert_fuel_type_codes: Optional[bool] = False,
                    percentile_growth: Optional[Union[float, int]] = 50,
                    return_array_as: Literal['numpy', 'cupy'] = 'numpy', *,
-                   temp=None, rh=None, cheney_mf_override=None) -> None:
+                   temp=None, rh=None, cheney_mf_override=None, gcf=OMITTED) -> None:
         """
         Initialize the FBP object with the provided parameters.
 
@@ -2058,7 +2078,7 @@ class FBP:
         :param pc: Percent conifer (%, value from 0-100)
         :param pdf: Percent dead fir (%, value from 0-100)
         :param gfl: Grass fuel load (kg/m^2)
-        :param gcf: Grass curing factor (%, value from 0-100)
+        :param gc: Grass curing factor (%, value from 0-100)
         :param temp: Air temperature (°C) for the AM60 moisture estimate for codes 30–32
         :param rh: Relative humidity (%) for the AM60 moisture estimate for codes 30–32
         :param cheney_mf_override: Measured standing dead-fuel moisture (%) for codes 30–32.
@@ -2147,6 +2167,9 @@ class FBP:
             (0.001, 99.999) are capped to those bounds.
         :param return_array_as: If the results are arrays, the type of array to return as. Options: 'numpy', 'cupy'.
         """
+        gc = resolve_gc(gc, gcf)
+        if gc is OMITTED:
+            gc = None
         self.initialized = False
         if fuel_type is None:
             raise ValueError('Missing required parameter: fuel_type')
@@ -2187,7 +2210,7 @@ class FBP:
         self.pc = pc
         self.pdf = pdf
         self.gfl = gfl
-        self.gcf = gcf
+        self.gc = gc
         self.d0 = d0
         self.dj = dj
         self.out_request = out_request
@@ -2199,7 +2222,7 @@ class FBP:
         self._verifyInputs()
         self._fuel_snapshot = self.fuel_type.copy()
         self._running_fbp = False
-        self._grass_sources = {'gfl': (self.gfl, gfl is None), 'gcf': (self.gcf, gcf is None)}
+        self._grass_sources = {'gfl': (self.gfl, gfl is None), 'gc': (self.gc, gc is None)}
         self._wheat_warned = set()
         if self._wheat_mask is not None:
             self._report_wheat_inputs(self.fuel_type, self._grass_sources, (self.temp, self.rh, self.cheney_mf_override))
@@ -2315,6 +2338,7 @@ class FBP:
         :param set_dict: Dictionary of FBP parameter names and the values to assign to the FBP class object
         :return: None
         """
+        set_dict = normalize_gc_updates(set_dict)
         if 'hros' in set_dict:
             set_dict = {'hfros': set_dict['hros'], **{key: value for key, value in set_dict.items() if key != 'hros'}}
         updates = {name: value for name, value in set_dict.items() if name in _WHEAT_INPUTS}
@@ -2364,7 +2388,7 @@ if __name__ == '__main__':
     _pc = 50
     _pdf = 50
     _gfl = 0.35
-    _gcf = 80
+    _gc = 80
     _d0 = None
     _dj = None
     _out_request = ['wsv', 'raz', 'isi', 'rsi', 'sfc', 'csfi', 'rso', 'cfb', 'hfros', 'hfi', 'fire_type', 'fi_class']
@@ -2375,7 +2399,7 @@ if __name__ == '__main__':
              wx_date=_wx_date, lat=_lat, long=_long,
              elevation=_elevation, slope=_slope, aspect=_aspect,
              ws=_ws, wd=_wd, ffmc=_ffmc, bui=_bui,
-             pc=_pc, pdf=_pdf, gfl=_gfl, gcf=_gcf,
+             pc=_pc, pdf=_pdf, gfl=_gfl, gc=_gc,
              d0=_d0, dj=_dj,
              out_request=_out_request,
              out_folder=_out_folder)

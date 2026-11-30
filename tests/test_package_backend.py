@@ -120,6 +120,21 @@ def test_partial_extension_never_selects_mixed_engine(monkeypatch, partial):
     assert _backend.get_engine() is selected
 
 
+def test_stale_fbp_extension_falls_back_before_initialization(monkeypatch):
+    native = _backend.native_fbp_extension()
+
+    class OldGrid:
+        apply_inputs = native.FbpGrid.apply_inputs
+
+    stale = SimpleNamespace(FbpGrid=OldGrid, run_fbp_grid=native.run_fbp_grid, cffwis=native.cffwis)
+    monkeypatch.setattr(_backend, '_engine', None)
+    monkeypatch.setitem(sys.modules, 'cffdrs._rust', stale)
+    cffdrs.set_backend('auto')
+    assert _backend.get_engine().name == 'python'
+    with pytest.raises(ImportError, match='grass curing'):
+        cffdrs.set_backend('rust')
+
+
 def test_unknown_selector_preserves_python():
     script = dedent("""
         import cffdrs

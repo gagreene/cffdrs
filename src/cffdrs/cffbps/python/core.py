@@ -74,7 +74,7 @@ class FBP:
     pc = _Normalised()
     pdf = _Normalised()
     gfl = _Normalised()
-    gcf = _Normalised()
+    gc = _Normalised()
     # Inputs that are kept as given (``wd`` and ``aspect`` are properties below)
     lat = _Input()
     long = _Input()
@@ -114,7 +114,7 @@ class FBP:
         self.pc = None
         self.pdf = None
         self.gfl = None
-        self.gcf = None
+        self.gc = None
         self.d0 = None
         self.dj = None
         self.out_request = None
@@ -262,6 +262,13 @@ class FBP:
             self.fbpCBH_CFL_HT_LUT = self.fbpCBH_CFL_HT_LUT.copy()
             for code in constants.WHEAT_CODES:
                 self.fbpCBH_CFL_HT_LUT.setdefault(code, constants.fbpCBH_CFL_HT_LUT[code])
+        if '_gcf' in self.__dict__:
+            self._gc = self.__dict__.pop('_gcf')
+            self._raw = self._raw.copy()
+            for suffix in ('', '_omitted', '_scalar_nan', '_edits'):
+                old = 'gcf' + suffix
+                if old in self._raw:
+                    self._raw['gc' + suffix] = self._raw.pop(old)
         if '_fuel_snapshot' not in state:
             self._fuel_snapshot = None if self.fuel_type is None else self.fuel_type.copy()
         if '_hidden_fuel_codes' not in state:
@@ -408,7 +415,7 @@ class FBP:
         raw = self._raw.copy()
         expected = (self._resolved_grass(raw)
                     if self._wheat_cells is not None or 'fuel_type' in updates else {})
-        for name in ('gfl', 'gcf'):
+        for name in ('gfl', 'gc'):
             key = f'{name}_edits'
             if name in updates:
                 raw.pop(key, None)
@@ -423,7 +430,7 @@ class FBP:
 
     def _resolved_grass(self, raw):
         values = {}
-        for name in ('gfl', 'gcf'):
+        for name in ('gfl', 'gc'):
             source = raw[name]
             if source is not None and (raw.get(f'{name}_omitted') or raw.get(f'{name}_scalar_nan')):
                 source = mask.array([inputs.NORMALISED_INPUTS[name]])
@@ -435,7 +442,7 @@ class FBP:
             values[name] = legacy
         if self._wheat_cells is not None:
             load, curing, _ = inputs.wheat_load_curing(self._fuel_snapshot, raw, self.ref_array.shape)
-            for name, value in (('gfl', load), ('gcf', curing)):
+            for name, value in (('gfl', load), ('gc', curing)):
                 values[name] = mask.where(self._wheat_cells, value, values[name])
         return values
 
@@ -581,7 +588,7 @@ class FBP:
         self._raw = next_raw
         self._wheat_warned = set(inputs.WHEAT_CHECKS)
         for name, value in prepared.values.items():
-            if (had_wheat or has_wheat) and name in ('gfl', 'gcf'):
+            if (had_wheat or has_wheat) and name in ('gfl', 'gc'):
                 continue
             if name in ('wd', 'aspect'):
                 setattr(self, '_' + name + '_in', value)
@@ -589,7 +596,7 @@ class FBP:
             else:
                 setattr(self, '_' + name, value)
         if had_wheat or has_wheat:
-            names = {'gfl', 'gcf'}
+            names = {'gfl', 'gc'}
             self._sync_wheat_grass(names if prepared.fuel is not None else names & updates.keys())
         for name, (raw, supplied) in prepared_overrides.items():
             if name not in overrides:
@@ -606,12 +613,12 @@ class FBP:
         pending = checks - self._wheat_warned
         if pending:
             inputs.warn_wheat_inputs(self.fuel_type, self._raw, self.ref_array.shape,
-                                     pending, grass=(self.gfl, self.gcf))
+                                     pending, grass=(self.gfl, self.gc))
             self._wheat_warned.update(pending)
 
     def _wheat_load_curing(self):
         return inputs.wheat_load_curing(
-            self.fuel_type, self._raw, self.ref_array.shape, grass=(self.gfl, self.gcf))
+            self.fuel_type, self._raw, self.ref_array.shape, grass=(self.gfl, self.gc))
 
     def _wheat_moisture(self):
         return wheat.resolve_moisture(self.temp, self.rh, self.cheney_mf_override)
@@ -805,7 +812,7 @@ class FBP:
         """
         self._warn_wheat_stage('calcISI_RSI_BE')
         result = sw_eq.calc_isi_rsi_be(
-            fuel_type=self._fuel_snapshot, ros_params=self.rosParams, gcf=self.gcf,
+            fuel_type=self._fuel_snapshot, ros_params=self.rosParams, gc=self.gc,
             isz=self.isz, sf=self.sf, pc=self.pc, pdf=self.pdf, bui=self.bui,
             fF=self.fF, wd=self.wd, aspect=self.aspect, ws=self.ws,
             ref_array=self.ref_array, slope=self._effective_slope(),
@@ -994,6 +1001,16 @@ class FBP:
     def fmc(self, value):
         self.set_override('fmc', value)
 
+    @property
+    def gcf(self):
+        inputs.warn_gcf()
+        return self.gc
+
+    @gcf.setter
+    def gcf(self, value):
+        inputs.warn_gcf()
+        self.gc = value
+
     def getCBH_CFL(self, ftype: int | None = None, cbh: float | None = None,
                    cfl: float | None = None) -> None:
         """
@@ -1158,14 +1175,15 @@ class FBP:
                    pc: float | int | np.ndarray | None = 50,
                    pdf: float | int | np.ndarray | None = 35,
                    gfl: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
-                   gcf: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
+                   gc: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
                    d0: int | None = None,
                    dj: int | None = None,
                    out_request: list | tuple | None = None,
                    convert_fuel_type_codes: bool | None = False,
                    percentile_growth: float | int | None = 50,
                    fmc: float | int | np.ndarray | None = None, *,
-                   out_of_range: str = 'error', temp=None, rh=None, cheney_mf_override=None) -> None:
+                   out_of_range: str = 'error', temp=None, rh=None, cheney_mf_override=None,
+                   gcf=inputs.OMITTED) -> None:
         """
         Initialize the FBP object with the provided parameters.
 
@@ -1206,7 +1224,7 @@ class FBP:
         :param pc: Percent conifer (%, value from 0-100)
         :param pdf: Percent dead fir (%, value from 0-100)
         :param gfl: Grass fuel load (kg/m^2)
-        :param gcf: Grass curing factor (%, value from 0-100)
+        :param gc: Grass curing factor (%, value from 0-100)
         :param temp: Air temperature (°C) for the AM60 moisture estimate for codes 30–32
         :param rh: Relative humidity (%) for the AM60 moisture estimate for codes 30–32
         :param cheney_mf_override: Measured standing dead-fuel moisture (%) for codes 30–32.
@@ -1314,10 +1332,11 @@ class FBP:
         fuel_type (masked, invalid or fractional codes) is applied to every other input and override.
         """
         # Verify and coerce the inputs (shared with the other backends)
+        gc = inputs.resolve_gc(gc, gcf)
         prepared = inputs.prepare_inputs(
             fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
             slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui,
-            pc=pc, pdf=pdf, gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc,
+            pc=pc, pdf=pdf, gfl=gfl, gc=gc, d0=d0, dj=dj, fmc=fmc,
             out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes, out_of_range=out_of_range,
             temp=temp, rh=rh, cheney_mf_override=cheney_mf_override,
         )
@@ -1344,7 +1363,7 @@ class FBP:
         cells = inputs.wheat_selection(self.fuel_type)
         self._wheat_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
         if self._wheat_cells is not None:
-            self._sync_wheat_grass({'gfl', 'gcf'})
+            self._sync_wheat_grass({'gfl', 'gc'})
         self._wheat_warned = set()
         self._wd_inv = self._aspect_inv = None
         self.wx_date = wx_date
@@ -1448,6 +1467,7 @@ class FBP:
         :param set_dict: Dictionary of FBP parameter names and the values to assign to the FBP class object
         :return: None
         """
+        set_dict = inputs.normalize_gc_updates(set_dict)
         overrides = inputs.verify_parameter_updates(set_dict)
         input_updates = {name: value for name, value in set_dict.items()
                          if name in (*inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER, 'fuel_type')}

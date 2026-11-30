@@ -25,8 +25,6 @@ fn main() {
     };
     let inputs: Vec<FbpInput> = (0..CELLS)
         .map(|k| FbpInput {
-            fuel_type: 1 + (k % 18) as i32,
-            wx_date: 20_230_615,
             lat: 45.0 + 17.0 * unit(),
             long: -125.0 + 35.0 * unit(),
             elevation: 1800.0 * unit(),
@@ -39,7 +37,7 @@ fn main() {
             pc: 100.0 * unit(),
             pdf: 100.0 * unit(),
             gfl: Some(0.35),
-            gcf: Some(100.0 * unit()),
+            gc: Some(100.0 * unit()),
             temp: None,
             rh: None,
             cheney_mf_override: None,
@@ -48,6 +46,7 @@ fn main() {
             dj_override: None,
             fmc_override: None,
             hros_override: None,
+            ..FbpInput::new(1 + (k % 18) as i32, 20_230_615)
         })
         .collect();
     let mut ns_per_cell: Vec<f64> = (0..REPEATS)

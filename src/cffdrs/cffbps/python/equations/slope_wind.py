@@ -11,6 +11,8 @@ from typing import NamedTuple
 import numpy as np
 from numpy import ma as mask
 
+from ...common.inputs import OMITTED, _Omission, resolve_gc
+
 MaskedArray = mask.MaskedArray
 
 
@@ -62,7 +64,7 @@ class ISIRSIBEResult(NamedTuple):
 def calc_isi_rsi_be(*,
                     fuel_type: MaskedArray,
                     ros_params: Mapping[int, tuple],
-                    gcf: MaskedArray,
+                    gc: MaskedArray | _Omission = OMITTED,
                     isz: MaskedArray,
                     sf: MaskedArray,
                     pc: MaskedArray,
@@ -73,13 +75,15 @@ def calc_isi_rsi_be(*,
                     aspect: MaskedArray,
                     ws: MaskedArray,
                     ref_array: MaskedArray,
-                    slope: MaskedArray | None = None) -> ISIRSIBEResult:
+                    slope: MaskedArray | None = None,
+                    gcf: MaskedArray | _Omission = OMITTED) -> ISIRSIBEResult:
     """Compute slope-/wind-adjusted ISI, rate of spread (RSI), and BUI effect (BE).
 
     Allocates the per-cell fuel-type coefficient arrays (a, b, c, q, bui0, be_max)
     from ``ref_array`` (the zero-filled masked template), then derives RSZ/RSF/ISF,
     the wind-adjusted ISI (via :func:`calc_slope_wind_isi`), RSI/BRSI, and BE.
     """
+    curing: MaskedArray = resolve_gc(gc, gcf, required=True)
     with np.errstate(divide='ignore', invalid='ignore'):
         # Generate mixed-wood and grass masks
         m12_mask = (fuel_type == 10) | (fuel_type == 11)
@@ -109,9 +113,9 @@ def calc_isi_rsi_be(*,
 
         # Handle O1a/b (ftype 14 and 15) curing factor logic
         cf = mask.where(
-            gcf < 58.8,
-            0.005 * (np.exp(0.061 * gcf) - 1),
-            0.176 + 0.02 * (gcf - 58.8)
+            curing < 58.8,
+            0.005 * (np.exp(0.061 * curing) - 1),
+            0.176 + 0.02 * (curing - 58.8)
         )
 
         # Compute RSZ

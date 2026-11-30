@@ -8,6 +8,7 @@ import numpy as np
 from numpy import ma
 
 from ...common.constants import rosParams
+from ...common.inputs import OMITTED, resolve_gc
 from .slope_wind import calc_sf
 
 _LOW_BASE = np.array([.054, .054, .027])
@@ -17,8 +18,8 @@ _HIGH_SCALE = np.array([.838, .715, .357])
 
 
 # ---- helpers ----
-def _curing_factor(gcf):
-    curing = _numeric(gcf)
+def _curing_factor(gc):
+    curing = _numeric(gc)
     curing = np.where((curing >= 20) & (curing <= 100), curing, np.nan)
     return 1.036 / (1 + 103.989 * np.exp(-.0996 * (curing - 20)))
 
@@ -42,11 +43,12 @@ def _wheat_variant(fuel_type):
     return np.asarray(fuel_type, dtype=int) - 30
 
 
-def effective_wind(fuel_type, ws, wd, slope, aspect, mf, gcf):
+def effective_wind(fuel_type, ws, wd, slope, aspect, mf, gc=OMITTED, *, gcf=OMITTED):
     """Effective 10-m wind (km/h) and TO bearing from raw FROM and downslope."""
+    gc = resolve_gc(gc, gcf, required=True)
     variant, wind, direction, grade, downslope, moisture, curing = np.broadcast_arrays(
         _wheat_variant(fuel_type), _numeric(ws), _numeric(wd), _numeric(slope),
-        _numeric(aspect), np.clip(_numeric(mf), 2., 24.), _curing_factor(gcf),
+        _numeric(aspect), np.clip(_numeric(mf), 2., 24.), _curing_factor(gc),
     )
     grade = np.where(np.isfinite(grade) & (downslope == -1), 0., grade)
     factor = _numeric(calc_sf(ma.masked_invalid(np.clip(grade, 0., 70.))))
@@ -102,11 +104,12 @@ def resolve_moisture(temp, rh, cheney_mf_override):
     return ma.masked_invalid(np.clip(np.where(np.isfinite(override), override, am60), 2., 24.))
 
 
-def spread_rates(fuel_type, wsv, mf, gcf):
+def spread_rates(fuel_type, wsv, mf, gc=OMITTED, *, gcf=OMITTED):
     """Head and focal-ellipse backing ROS in m/min using effective wind."""
+    gc = resolve_gc(gc, gcf, required=True)
     variant, speed, moisture, cf = np.broadcast_arrays(
         _wheat_variant(fuel_type), _numeric(wsv), np.clip(_numeric(mf), 2., 24.),
-        _curing_factor(gcf),
+        _curing_factor(gc),
     )
     wind = np.where(speed >= 0, speed, np.nan)
     base = np.where(
