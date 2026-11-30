@@ -7,10 +7,12 @@ Python. Rust float results agree with Python to rtol 1e-9, and integer results
 agree exactly, including the documented conditional missing-value exports.
 """
 import importlib
+from inspect import signature
 from typing import Any
 
 from cffdrs._backend import configured_engine, get_engine, native_fbp_extension, wrap_backend_function
 
+from .common.inputs import OMITTED, resolve_gc, warn_gcf
 from .python import FBP as PythonFBP
 from .python import fbpMultiprocessArray as _python_multiprocess
 
@@ -48,6 +50,11 @@ def fbpMultiprocessArray(*args, **kwargs):
             "Use Rust FBP.initialize(threads=...) for grids or "
             "cffdrs.cffbps.python.fbpMultiprocessArray for Python workers"
         )
+    if 'gcf' in kwargs:
+        bound = signature(_python_multiprocess).bind(*args, **kwargs)
+        arguments = bound.arguments
+        arguments['gc'] = resolve_gc(arguments.get('gc', OMITTED), arguments.pop('gcf'))
+        return _python_multiprocess(*bound.args, **bound.kwargs)
     return _python_multiprocess(*args, **kwargs)
 
 
@@ -71,6 +78,9 @@ class AutoFBP:
             in_use = object.__getattribute__(self, '_backend_in_use')
         except AttributeError:
             raise AttributeError(name) from None
+        if name == 'gcf':
+            warn_gcf()
+            name = 'gc'
         if name in _TABLES:
             if in_use == 'rust':
                 raise AttributeError(f"{name} is a Python table; use backend='python'")
@@ -84,6 +94,9 @@ class AutoFBP:
         object.__setattr__(self, '_python_pinned', False)
 
     def __setattr__(self, name: str, value: Any) -> None:
+        if name == 'gcf':
+            warn_gcf()
+            name = 'gc'
         if name == 'backend_in_use':
             raise AttributeError('backend_in_use is read-only')
         if name.startswith('_'):
@@ -112,9 +125,9 @@ class AutoFBP:
 
     def initialize(self, fuel_type=None, wx_date=None, lat=None, long=None, elevation=None,
                    slope=None, aspect=None, ws=None, wd=None, ffmc=None, bui=None,
-                   pc=50, pdf=35, gfl=0.35, gcf=80, d0=None, dj=None, out_request=None,
+                   pc=50, pdf=35, gfl=OMITTED, gc=OMITTED, d0=None, dj=None, out_request=None,
                    convert_fuel_type_codes=False, percentile_growth=50, fmc=None, *, backend='auto', threads=1,
-                   out_of_range='error'):
+                   out_of_range='error', temp=None, rh=None, cheney_mf_override=None, gcf=OMITTED):
         """Initialize with Python's inputs plus a fixed backend and Rust threads.
 
         Auto uses the package default. Under implicit auto, accessing a Python
@@ -126,6 +139,7 @@ class AutoFBP:
         available core, and Python ignores it. ``out_of_range`` selects strict
         validation ('error') or reported clipping ('clip').
         """
+        gc = resolve_gc(gc, gcf)
         if backend not in ('auto', 'python', 'rust'):
             raise ValueError("backend must be 'auto', 'python', or 'rust'")
         chosen = self._backend_in_use
@@ -149,7 +163,7 @@ class AutoFBP:
                 try:
                     native_fbp_extension()
                 except (ImportError, OSError) as error:
-                    raise ImportError(_RUST_INSTALL) from error
+                    raise ImportError(f'{_RUST_INSTALL}. {error}') from error
                 else:
                     # Import errors from the facade and errors during calculation
                     # propagate; only an unavailable extension permits fallback.
@@ -159,12 +173,13 @@ class AutoFBP:
         kwargs = dict(
             fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long, elevation=elevation,
             slope=slope, aspect=aspect, ws=ws, wd=wd, ffmc=ffmc, bui=bui, pc=pc, pdf=pdf,
-            gfl=gfl, gcf=gcf, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
+            gfl=gfl, gc=gc, d0=d0, dj=dj, fmc=fmc, out_request=out_request,
             convert_fuel_type_codes=convert_fuel_type_codes, percentile_growth=percentile_growth,
             out_of_range=out_of_range,
         )
         if chosen == 'rust':
             kwargs['threads'] = threads
+        kwargs.update(temp=temp, rh=rh, cheney_mf_override=cheney_mf_override)
         candidate.initialize(**kwargs)
         object.__setattr__(self, '_backend', candidate)
         object.__setattr__(self, '_backend_in_use', chosen)

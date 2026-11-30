@@ -1,7 +1,7 @@
 //! Inclusive ranges for caller-supplied FBP inputs.
 
 use super::field::Field;
-use super::grid::{GridInput, OwnedPerCell, PerCell};
+use super::grid::{GridInputWithOptions, OwnedPerCell, PerCell};
 use std::fmt;
 
 /// A non-NaN floating-point diagnostic value stored losslessly.
@@ -63,6 +63,15 @@ impl fmt::Display for InputRangeError {
 
 impl std::error::Error for InputRangeError {}
 
+impl InputRangeError {
+    pub(crate) fn with_curing_name(mut self, name: &'static str) -> Self {
+        if self.input_name == Field::Gc.canonical_name() {
+            self.input_name = name;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Rule(&'static str, f64, Option<f64>, f64);
 
@@ -97,7 +106,7 @@ impl Rule {
         let markers = [-9999.0, -3.402_823_5e38, 32767.0, 65535.0];
         let mut found = [false; 4];
         for (i, code) in fuel.iter().enumerate() {
-            if !(1..=20).contains(code) {
+            if !matches!(code, 1..=20 | 30..=32) {
                 continue;
             }
             let value = p.at(i);
@@ -154,9 +163,9 @@ pub(crate) fn check(
 }
 
 pub(crate) fn checked_grid<'a>(
-    input: &GridInput<'a>,
+    input: &GridInputWithOptions<'a>,
     corrections: &'a mut Vec<(usize, OwnedPerCell)>,
-) -> Result<GridInput<'a>, InputRangeError> {
+) -> Result<GridInputWithOptions<'a>, InputRangeError> {
     let mut checked = *input;
     let fields = [
         (Field::Lat, &mut checked.lat),
@@ -169,16 +178,29 @@ pub(crate) fn checked_grid<'a>(
         (Field::Bui, &mut checked.bui),
         (Field::Pc, &mut checked.pct_conifer),
         (Field::Pdf, &mut checked.pct_dead_fir),
+    ];
+    let grass = [
         (Field::Gfl, &mut checked.grass_fuel_load),
-        (Field::Gcf, &mut checked.grass_curing),
+        (Field::Gc, &mut checked.grass_curing),
     ];
     for (i, (field, p)) in fields.iter().enumerate() {
         if let Some(adjusted) = check(*field, **p, input.fuel_type)? {
             corrections.push((i, adjusted));
         }
     }
+    for (i, (field, value)) in grass.iter().enumerate() {
+        if let Some(p) = value {
+            if let Some(adjusted) = check(*field, *p, input.fuel_type)? {
+                corrections.push((fields.len() + i, adjusted));
+            }
+        }
+    }
     for (i, adjusted) in corrections.iter() {
-        *fields[*i].1 = adjusted.as_per_cell();
+        if *i < fields.len() {
+            *fields[*i].1 = adjusted.as_per_cell();
+        } else {
+            *grass[*i - fields.len()].1 = Some(adjusted.as_per_cell());
+        }
     }
     Ok(checked)
 }
@@ -188,7 +210,7 @@ pub(crate) fn rule(field: Field) -> Option<Rule> {
         Field::Aspect | Field::AspectIn => Rule("aspect", 0.0, Some(360.0), 5e-5),
         Field::Bui => Rule("bui", 0.0, None, 1e-6),
         Field::Ffmc => Rule("ffmc", 0.0, Some(101.0), 1e-5),
-        Field::Gcf => Rule("gcf", 0.0, Some(100.0), 1e-5),
+        Field::Gc => Rule("gc", 0.0, Some(100.0), 1e-5),
         Field::Gfl => Rule("gfl", 0.0, None, 1e-6),
         Field::Lat => Rule("lat", -90.0, Some(90.0), 5e-5),
         Field::Long => Rule("long", -180.0, Some(180.0), 5e-5),

@@ -7,10 +7,9 @@
 
 use cffdrs_fire::fbp::{is_valid_wx_date, run, FbpInput};
 
+#[allow(deprecated)]
 fn c6() -> FbpInput {
     FbpInput {
-        fuel_type: 6,
-        wx_date: 20_230_615,
         lat: 55.0,
         long: -110.0,
         elevation: 500.0,
@@ -29,6 +28,7 @@ fn c6() -> FbpInput {
         dj_override: None,
         fmc_override: None,
         hros_override: None,
+        ..FbpInput::new(6, 20_230_615)
     }
 }
 

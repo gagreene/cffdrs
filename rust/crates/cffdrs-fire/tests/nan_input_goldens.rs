@@ -8,10 +8,9 @@
 
 use cffdrs_fire::fbp::{run, FbpInput};
 
+#[allow(deprecated)]
 fn base() -> FbpInput {
     FbpInput {
-        fuel_type: 2,
-        wx_date: 20_230_615,
         lat: 55.0,
         long: -110.0,
         elevation: 500.0,
@@ -30,6 +29,7 @@ fn base() -> FbpInput {
         dj_override: None,
         fmc_override: None,
         hros_override: None,
+        ..FbpInput::new(2, 20_230_615)
     }
 }
 
@@ -38,17 +38,17 @@ type NanCase = (fn(&mut FbpInput), f64);
 
 // ---- nan tests ----
 #[test]
-fn nan_gcf_propagates_for_grass_fuels() {
-    // Grid-truth: O-1a with NaN gcf yields NaN hros — the _coerce default
+fn nan_gc_propagates_for_grass_fuels() {
+    // Grid-truth: O-1a with NaN gc yields NaN hros — the _coerce default
     // (80) applies to a wholly-missing input, not to per-cell NaN, which
     // arrives masked and stays masked.
     let mut input = base();
     input.fuel_type = 14;
-    input.gcf = f64::NAN;
+    input.set_gc(f64::NAN);
     let r = run(&input);
     assert!(
         r.hros.is_nan(),
-        "O-1a NaN gcf: hros must be NaN, got {}",
+        "O-1a NaN gc: hros must be NaN, got {}",
         r.hros
     );
 }

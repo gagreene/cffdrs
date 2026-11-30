@@ -39,7 +39,7 @@ def _copy(g):
 def _rust_threads(g, **kwargs):
     sc = SCALARS
     res = rust_backend.run_fbp_grid(
-        g['fuel_type'], g['lat'], g['long'], g['elevation'], g['slope'], g['aspect'], g['pc'], g['gcf'],
+        g['fuel_type'], g['lat'], g['long'], g['elevation'], g['slope'], g['aspect'], g['pc'], g['gc'],
         g['ws'], g['wd'], sc['wx_date'], sc['ffmc'], sc['bui'], sc['pdf'], sc['gfl'], 90.0, **kwargs,
     )
     return {name: np.asarray(res[name]) for name in FIELDS}
@@ -81,18 +81,18 @@ def grids():
         'ws': RNG.uniform(0, 45, SHAPE),
         'wd': RNG.uniform(0, 360, SHAPE),
         'pc': RNG.uniform(0, 100, SHAPE),
-        'gcf': RNG.uniform(0, 100, SHAPE),
+        'gc': RNG.uniform(0, 100, SHAPE),
     }
     g['ws'][2, :4] = 0.0        # calm-wind cells (zero-WSV path)
     g['slope'][2, :4] = 0.0
-    g['gcf'][3, 0] = 0.0        # gcf==0 -> 0.1 clamp
+    g['gc'][3, 0] = 0.0        # gc==0 -> 0.1 clamp
     # nodata cells: NaN inputs arrive masked in the Python package and must
     # surface as NaN behaviour, never be laundered into calm/flat/default
     g['ws'][4, 0] = np.nan
     g['slope'][4, 1] = np.nan
     g['aspect'][4, 2] = np.nan
     g['pc'][4, 3] = np.nan
-    g['gcf'][4, 4] = np.nan
+    g['gc'][4, 4] = np.nan
     return g
 
 
@@ -106,7 +106,7 @@ def python_reference(g, percentile=50, wx_date=None, scalars=None):
         slope=g['slope'], aspect=g['aspect'],
         ws=g['ws'], wd=g['wd'],
         ffmc=sc['ffmc'], bui=sc['bui'],
-        pc=g['pc'], pdf=sc['pdf'], gfl=sc['gfl'], gcf=g['gcf'],
+        pc=g['pc'], pdf=sc['pdf'], gfl=sc['gfl'], gc=g['gc'],
         out_request=FIELDS,
         percentile_growth=percentile,
     )
@@ -124,7 +124,7 @@ def rust_grid(g, percentile=50.0, wx_date=None, scalars=None):
         g['fuel_type'],
         g['lat'], g['long'], g['elevation'],
         g['slope'], g['aspect'],
-        g['pc'], g['gcf'],
+        g['pc'], g['gc'],
         g['ws'], g['wd'],
         sc['wx_date'] if wx_date is None else wx_date, sc['ffmc'], sc['bui'],
         sc['pdf'], sc['gfl'], percentile,

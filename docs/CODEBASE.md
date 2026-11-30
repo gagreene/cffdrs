@@ -22,7 +22,9 @@ backends raises `ImportError` and preserves the previous selection.
   An initialized instance keeps its backend.
   `python/core.py` holds the `FBP` class; `common/` holds shared constants and
   input validation; `rust/core.py` wraps the owned native `FbpGrid`;
-  `cupy/core.py` holds the experimental GPU backend.
+  `cupy/core.py` holds the experimental GPU backend. `cupy/wheat.py` implements
+  the Cheney grass and wheat spread, terrain wind, and heat-yield equations
+  for fuel codes 30–32.
   The Python class orchestrates pure,
   single-purpose equation functions in a fixed sequence. The `FBP` class holds no fire-behavior
   math itself; equation submodules never call across files — all wiring between
@@ -70,7 +72,7 @@ The codebase is a genuine two-tier system, not just old-vs-new file age:
 `common/input_ranges.py` before applying computational conventions such as
 longitude magnitude. It retains pre-mask inputs so a fuel change can validate
 newly active cells. A NaN scalar preserves the existing defaults for
-`pc`, `pdf`, `gfl`, and `gcf`. The Python and Rust facades share the range policy,
+`pc`, `pdf`, `gfl`, and `gc`. The Python and Rust facades share the range policy,
 structured errors, and clip warnings. The Rust core also checks direct grid
 inputs and offers `cffbps::fbp::try_run` for checked scalar calls.
 
@@ -81,7 +83,8 @@ It then estimates block size from available memory
 (`psutil`) and processor count, splits array inputs into non-overlapping blocks,
 runs a fresh `FBP()` per block via `multiprocessing.Pool.starmap` (return-value
 based, no shared memory/queues), stitches block results back into full output
-arrays by position. `num_processors < 2` is bumped to 2 with a `warnings.warn(...)`
+arrays by position. Scalar-derived outputs are broadcast across each block.
+`num_processors < 2` is bumped to 2 with a `warnings.warn(...)`
 (not a `print()`); an invalid `out_request` raises inside the worker's `runFBP()`
 call and propagates cleanly back out through `pool.starmap`, not swallowed.
 
@@ -193,7 +196,7 @@ importing from here, and `cffwis`/`diurnal_ffmc_lawson` bypass it entirely.
     `VerifiedInputs`/`ISIRSIBEResult` setattr-target contract, `FoliarMoistureResult`'s
     positional-unpack field order, and `SlopeWindISI`'s fields being a subset of
     `ISIRSIBEResult`'s; unknown `out_request` names raising; `num_processors<2`
-    warning (not printing); and NaN-to-default coercion for `pc`/`pdf`/`gfl`/`gcf`.
+    warning (not printing); and NaN-to-default coercion for `pc`/`pdf`/`gfl`/`gc`.
   - `test_fbp_regression.py`'s snapshot tests (layers 2/3) compare at **float32**
     precision, not exact float64 equality — absorbs 1-ULP platform libm/BLAS drift
     in trig-derived fields (`raz`, `wse`/`wse1`, `wsx`, `wsy`, `bros`) without masking
@@ -217,11 +220,11 @@ importing from here, and `cffwis`/`diurnal_ffmc_lawson` bypass it entirely.
 A Cargo workspace beside `src/`, with no root `Cargo.toml` (always pass
 `--manifest-path rust/Cargo.toml`):
 
-- `crates/cffdrs-fire` (0.5.0, MSRV 1.78, no runtime dependencies) exposes
+- `crates/cffdrs-fire` (0.5.1, MSRV 1.78, no runtime dependencies) exposes
   `cffbps` for FBP and `cffwis` for the ten scalar FWI functions.
   The FBP module contains the scalar, grid, and staged grid APIs. Earlier
   crate-root FBP module paths remain public re-exports.
-- `crates/cffdrs-py` (0.4.0) builds the `cffdrs._rust` extension. It exposes
+- `crates/cffdrs-py` (0.4.1) builds the `cffdrs._rust` extension. It exposes
   `run_fbp_grid` and `FbpGrid` to `cffbps/rust/core.py` and a versioned FWI
   namespace to `cffwis/rust/core.py`.
 
@@ -285,7 +288,7 @@ parameters, not per-cell fields.
 | Group | Names |
 |---|---|
 | Public outputs (54) | `ws wd wse wse1 wse2 wsx wsy wsv raz m fF fW ffmc isi bui a b c q bui0 be be_max sf rsz rsf isf rsi latn dj d0 nd fmc fme ffc wfc sfc cfl cfc tfc cbh csfi rso cfb fire_type hros sros cros bfw bisi bros hfi fi_class accel fuel_type` |
-| Input-only (13) | `lat long elevation slope pc pdf gfl gcf d0_override dj_override fmc_override wd_in aspect_in` |
+| Input-only (13) | `lat long elevation slope pc pdf gfl gc d0_override dj_override fmc_override wd_in aspect_in` |
 | Internal (9) | `isz brsi c6_blend_cfb c6_blend_cfc percentile_cfb percentile_bros_cfb bros_cfb hros_growth_nan aspect` |
 
 `wd_in`/`aspect_in` are raw angles; `wd`/`aspect` are inverted working values.
@@ -299,7 +302,7 @@ The fixed per-fuel tables are read in addition to the listed per-cell inputs.
 | `calcSF` | slope | sf |
 | `calcISZ` | ffmc | m, fF, isz |
 | `calcFMC` | lat, long, elevation, d0_override, dj_override, fmc_override | latn, d0, dj, nd, fmc, fme |
-| `calcISI_RSI_BE` | fuel_type, gcf, isz, sf, slope, pc, pdf, bui, fF, wd, aspect, ws | a, b, c, q, bui0, be_max, rsz, rsf, isf, rsi, brsi, be, wse1, wse2, wse, wsx, wsy, wsv, raz, fW, bfw, isi, bisi |
+| `calcISI_RSI_BE` | fuel_type, gc, isz, sf, slope, pc, pdf, bui, fF, wd, aspect, ws | a, b, c, q, bui0, be_max, rsz, rsf, isf, rsi, brsi, be, wse1, wse2, wse, wsx, wsy, wsv, raz, fW, bfw, isi, bisi |
 | `calcROS` | rsi, brsi, be, bui, sros, fuel_type | hros, bros, sros, hros_growth_nan |
 | `calcSFC` | fuel_type, ffmc, bui, pc, gfl | ffc, wfc, sfc |
 | `getCBH_CFL` | fuel_type, cbh, cfl | cbh, cfl |
@@ -358,7 +361,7 @@ zero, and `wsv` equals the input wind speed. Aspect may be missing on flat groun
   intentionally unvalidated — an unrecognized `ftype` raises a bare `KeyError`, not a
   friendly `ValueError`.
 - **NaN vs. default semantics differ by field.** In `inputs._coerce()`, a NaN scalar
-  for `pc`/`pdf`/`gfl`/`gcf` is silently replaced with a field-specific default; a NaN
+  for `pc`/`pdf`/`gfl`/`gc` is silently replaced with a field-specific default; a NaN
   scalar for any other field becomes *masked* instead. This split is explicitly
   described as deliberate and golden-snapshot-locked — don't "fix" one path to match
   the other without regenerating goldens. Now actually exercised by
@@ -425,19 +428,22 @@ zero, and `wsv` equals the input wind speed. Aspect may be missing on flat groun
   final CFB would overwrite percentile-adjusted HROS and reintroduce the original
   ordering bug.
 
-- **No fuel is consumed when the fire does not spread.** `calcTFC` (the last consumption
-  step, after the crown calculations have used `sfc`) sets `ffc`, `wfc`, `sfc`, `cfc` and
-  `tfc` to 0 where the head ROS is exactly 0 (for example D-2 with BUI < 70, or an injected
-  `hros` of 0), and to NaN where the ROS is NaN, even for fuels whose `sfc` does not itself
-  use the missing input (a missing FFMC or wind makes `sfc` NaN). Because it runs in
-  `calcTFC`, reading `sfc` before that step still gives the formula value, and `rso`,
-  `cfb` and the fire type are not affected. Non-fuel, water and invalid fuel cells have a
-  NaN ROS, so their consumption stays NaN. Python: `consumption.zero_without_spread`; Rust:
-  `consumption::without_spread` (fused `run()` and the stage engine); the experimental CuPy backend
-  applies the same rule in its `calcTFC`, checked only through a NumPy stand-in for `cupy`
-  (`tests/cffbps/test_cupy_consumption.py`), not on a GPU.
+- **No fuel is consumed when the fire does not spread.** For legacy fuels,
+  `calcTFC` sets `ffc`, `wfc`, `sfc`, `cfc`, and `tfc` to zero where head ROS is
+  zero and to NaN where head ROS is NaN. This includes fuels whose surface
+  consumption formula can yield a value with missing FFMC or wind. For wheat
+  fuels, zero head ROS gives zero `sfc` and `tfc`. Crown consumption `cfc` is
+  zero, and forest-floor `ffc` and woody `wfc` consumption remain missing.
+  Crown calculations use the formula value of `sfc` before `calcTFC` adjusts it.
+  Python and Rust raster outputs give NaN head ROS and total consumption for
+  non-fuel, water, and invalid cells. The legacy rule is implemented by
+  `consumption.zero_without_spread` in Python, `consumption::without_spread`
+  in Rust, and `calcTFC` in CuPy. CuPy checks use a NumPy stand-in in
+  `tests/cffbps/test_cupy_consumption.py` and have also run on an RTX 5090.
 
-- **`fmc` is an override, like `d0` and `dj`.** A foliar moisture content given by the user
+- **`fmc` is an override, like `d0` and `dj`.** If all other inputs are scalar, `initialize` can take
+  the grid shape from a multi-cell override. CuPy can take its grid shape from `d0` or `dj`.
+  A foliar moisture content given by the user
   (`initialize(fmc=...)`, `set_override('fmc', ...)`, `setParams({'fmc': ...})`, assigning `fbp.fmc`,
   `calcFMC(fmc=...)`, `FbpGrid.set_override(FmcOverride, ...)` or the crate's `FbpInput::fmc_override`)
   replaces only the derived `fmc`. It is used by every later `runFBP` until it is replaced, cleared with
@@ -471,9 +477,8 @@ zero, and `wsv` equals the input wind speed. Aspect may be missing on flat groun
 
 Both high-level backends return an ordered list. Array entries are plain NumPy
 arrays, with NaN at missing floating results, never masked arrays. Integer field
-masks follow observed Python exports: `fire_type=0`, `fi_class=-99`, retained
-prepared fuel code beneath its mask, and derived `dj` independent of fuel masks.
-Masked longitude/elevation can instead give derived `dj=0`.
+masks export as `fire_type=0`, `fi_class=-99`, and `fuel_type=0`. Derived `dj`
+depends on longitude and elevation and can export `0` when either is masked.
 
 Most computed floats are float64. Integer `ws`/`ffmc`/`bui`/inverted `wd` and
 integer `d0`/`nd` can retain integer dtypes, as can explicit injected results.
@@ -493,8 +498,8 @@ retained fuel mask, not a universal mask conversion.
 
 Rust expands every output to the full grid shape and treats 0-d inputs as scalars.
 Python may keep scalar-derived fields at `(1,)` and can export legacy memoryview
-values for 0-d inputs. Scalar fuel mixed with full-grid Python inputs also has a
-known coefficient-indexing defect; parity comparisons broadcast fuel explicitly.
+values for 0-d inputs. A scalar fuel applies to every cell in coefficient and
+canopy calculations. Python retains the one-element fuel input in its export.
 Floating results match to rtol 1e-9, integer results exactly. The integer snapshot
 and backend tests preserve conditional types and per-field missing values.
 
@@ -513,7 +518,7 @@ which also says how to re-run the comparison (`tools/compare_backends.py`).
 
 All five D13 reference fixes landed: fuel validation, idempotent angles, the FMC
 contract, reset/full-run lifecycle, and normalization of updated inputs. The nine
-normalized inputs (`slope aspect ws ffmc bui pc pdf gfl gcf`) use the same rules
+normalized inputs (`slope aspect ws ffmc bui pc pdf gfl gc`) use the same rules
 through initialize, assignment, setters and stage arguments.
 
 `set_override('d0', value)`, `set_override('dj', value)` and `set_override('fmc', value)` accept
@@ -538,14 +543,20 @@ These old paths are historical migration references, not current imports:
 | Rust package `cffdrs-core`, module `cffdrs_core` | package `cffdrs-fire`, module `cffdrs_fire` |
 
 The former Python FBP paths in this table were removed in 0.2.0.
-The Python distribution `cffdrs-fire` is version 0.4.0, supplied by the `cffdrs-py` binding crate.
-The core API version is 0.5.0. The pure Rust crate is named
+The Python distribution `cffdrs-fire` is version 0.4.1, supplied by the `cffdrs-py` binding crate.
+The core API version is 0.5.1. The pure Rust crate is named
 `cffdrs-fire`, like the PyPI distribution (which is built from the `cffdrs-py` binding crate). Version 0.4.0 of the
 crate and 0.3.0 of the distribution are the breaking rename: the crate was `cffbps-rust` in the 0.2.0 release (and
 `cffdrs-core` before), it was first published to crates.io as 0.4.1 (`cargo add cffdrs-fire`), and the Python import and API are unchanged.
 `GridInput` numeric fields use `PerCell::Const` or `PerCell::Cells`, and optional
 per-cell d0/dj/fmc overrides. Its fuel field remains a code slice. Consumers of the
 old scalar/slice struct shape must adapt; `run_grid_fields` can select arbitrary fields.
+
+Rust 0.5.1 preserves the 0.5.0 `FbpInput` and `GridInput` struct layouts.
+Use `FbpInput::set_gc` and `FbpInput::gc` for scalar curing and `Field::Gc` for
+staged curing. The numeric `FbpInput::gcf` field emits a deprecation warning.
+`FbpInputWithOptions` and `GridInputWithOptions` accept optional wheat weather,
+fuel load and curing. The Rust binding uses those extended inputs.
 
 Choose `backend='python'` on the FBP instance for table calibration, Python
 result attributes, canopy lookup overrides, or block processing. The automatic
@@ -589,8 +600,8 @@ golden rows (C-6, wind speed 20, wind direction 135 and 270) when it adopts this
 
 ## Versions, delivery and branch routing
 
-Maturin reads distribution 0.4.0 from `rust/crates/cffdrs-py/Cargo.toml`; the
-independent Rust core is 0.5.0. Release tag validation continues to read the
+Maturin reads distribution 0.4.1 from `rust/crates/cffdrs-py/Cargo.toml`; the
+independent Rust core is 0.5.1. Release tag validation continues to read the
 binding version. A manual `release.yml` run publishes to TestPyPI and a `v*` tag publishes to
 PyPI, both through Trusted Publishing. CI runs the Rust checks (`fmt`, `clippy`, docs, `cargo test -p cffdrs-fire`,
 MSRV) and the Python job (pytest, which covers both CPU backends, ruff, mypy and the function-order check); nothing

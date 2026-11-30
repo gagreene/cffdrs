@@ -14,9 +14,9 @@ from cffdrs.cffbps.python import valid_outputs
 
 ALL = list(valid_outputs)
 N = 3
-INPUTS = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'pc', 'pdf', 'gfl', 'gcf')
+INPUTS = ('lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui', 'pc', 'pdf', 'gfl', 'gc')
 BASE = dict(wx_date=20230615, lat=52., long=-115., elevation=800., slope=10., aspect=180., ws=20., wd=270., ffmc=90.,
-            bui=80., pc=50., pdf=35., gfl=0.35, gcf=80.)
+            bui=80., pc=50., pdf=35., gfl=0.35, gc=80.)
 
 BACKENDS = ['python', 'rust']
 

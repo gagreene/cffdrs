@@ -139,11 +139,10 @@ const CASES: [Case; 5] = [
 // ---- override goldens tests ----
 
 #[test]
+#[allow(deprecated)]
 fn override_chain_matches_python_sequence() {
     for (i, case) in CASES.iter().enumerate() {
         let result = run(&FbpInput {
-            fuel_type: case.fuel_type,
-            wx_date: 20_230_615,
             lat: 55.0,
             long: -110.0,
             elevation: 500.0,
@@ -162,6 +161,7 @@ fn override_chain_matches_python_sequence() {
             dj_override: None,
             fmc_override: Some(case.fmc_override),
             hros_override: Some(case.hros_override),
+            ..FbpInput::new(case.fuel_type, 20_230_615)
         });
         let actual = [
             result.csfi,

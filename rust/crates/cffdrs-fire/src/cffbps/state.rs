@@ -12,7 +12,7 @@
 use super::behavior::{calc_fire_intensity_class, calc_fire_type, calc_hfi};
 use super::consumption::{calc_cfc, calc_sfc, calc_tfc, without_spread, SurfaceFuel};
 use super::crown::{calc_csfi, calc_rso, cfb_from_ros, directional_cfb, final_cfb};
-use super::fbp::{FbpInput, FbpResult};
+use super::fbp::{FbpInput, FbpInputWithOptions, FbpResult};
 use super::field::Field;
 use super::foliar_moisture::{calc_foliar_moisture, FoliarMoisture};
 use super::fuel::{CrownFuel, FuelType, RosParams};
@@ -22,6 +22,7 @@ use super::percentile::{percentile_ros, percentile_tinv, wind_decay};
 use super::ros::{c6_cros, c6_hros, calc_ros, Ros};
 use super::slope_wind::{calc_isi_rsi_be, calc_isz, calc_sf, Isz, SpreadIndices};
 use super::stage::Stage;
+use super::wheat;
 
 /// The scalar (not per-field) inputs of the stages.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,14 +45,15 @@ pub struct StageParams {
 /// The values of every [`Field`] for one cell, plus the scalar
 /// [`StageParams`].
 ///
-/// [`CellState::set`] stores a value as given; it has none of the side effects
+/// [`CellState::set`] stores a value as given; it omits side effects
 /// the grid-level API gives some fields (such as clearing the `hros` growth
 /// provenance or redirecting `wd` to `wd_in`), so it can also poison any field
 /// for the stage tests. `set(Field::FuelType, v)` changes the fuel the stages
-/// use (`v` truncated to an integer code).
+/// use (`v` truncated to an integer code) and clears retained surface and crown
+/// spread rates when moving between wheat and other fuels.
 #[derive(Clone, Debug)]
 pub struct CellState {
-    values: [f64; Field::COUNT],
+    values: [f64; Field::COUNT_WITH_WEATHER],
     ft: FuelType,
     params: StageParams,
     /// `FbpInput::hros_override`: `calcROS` replaces its head ROS with it.
@@ -80,8 +82,16 @@ impl CellState {
             pc: g(Field::Pc),
             pdf: g(Field::Pdf),
             gfl: g(Field::Gfl),
-            gcf: g(Field::Gcf),
+            gc: g(Field::Gc),
         }
+    }
+
+    fn wheat_moisture(&self) -> f64 {
+        wheat::resolve_moisture(
+            self.get(Field::Temp),
+            self.get(Field::Rh),
+            self.get(Field::CheneyMfOverride),
+        )
     }
 
     /// Run one stage: read the fields of [`Stage::reads`], write the fields
@@ -141,6 +151,23 @@ impl CellState {
                 }
             }
             Stage::CalcIsiRsiBe => {
+                if ft.is_wheat() {
+                    for &field in stage.writes() {
+                        self.set(field, f64::NAN);
+                    }
+                    let (speed, bearing) = wheat::effective_wind(
+                        ft,
+                        self.get(F::Ws),
+                        self.get(F::WdIn),
+                        self.get(F::Slope),
+                        self.get(F::AspectIn),
+                        self.wheat_moisture(),
+                        self.get(F::Gc),
+                    );
+                    self.set(F::Wsv, speed);
+                    self.set(F::Raz, bearing);
+                    return;
+                }
                 let params = ft.ros_params();
                 let n = self.normalized(&[
                     F::Slope,
@@ -150,7 +177,7 @@ impl CellState {
                     F::Bui,
                     F::Pc,
                     F::Pdf,
-                    F::Gcf,
+                    F::Gc,
                 ]);
                 let SpreadIndices {
                     rsz,
@@ -205,6 +232,23 @@ impl CellState {
                 }
             }
             Stage::CalcRos => {
+                if ft.is_wheat() {
+                    let (head, back) = if self.get(F::Gfl) == 0.0 {
+                        (0.0, 0.0)
+                    } else {
+                        wheat::spread_rates(
+                            ft,
+                            self.get(F::Wsv),
+                            self.wheat_moisture(),
+                            self.get(F::Gc),
+                        )
+                    };
+                    self.set(F::Hros, self.hros_injection.unwrap_or(head));
+                    self.set(F::Bros, back);
+                    self.set(F::Sros, head);
+                    self.set(F::HrosGrowthNan, 0.0);
+                    return;
+                }
                 let Ros { hros, bros, sros } = calc_ros(
                     ft,
                     self.get(F::Rsi),
@@ -222,7 +266,15 @@ impl CellState {
             }
             Stage::CalcSfc => {
                 let n = self.normalized(&[F::Ffmc, F::Bui, F::Pc, F::Gfl]);
-                let SurfaceFuel { sfc, ffc, wfc } = calc_sfc(ft, &n);
+                let SurfaceFuel { sfc, ffc, wfc } = if ft.is_wheat() {
+                    SurfaceFuel {
+                        sfc: n.gfl,
+                        ffc: f64::NAN,
+                        wfc: f64::NAN,
+                    }
+                } else {
+                    calc_sfc(ft, &n)
+                };
                 self.set(F::Ffc, ffc);
                 self.set(F::Wfc, wfc);
                 self.set(F::Sfc, sfc);
@@ -237,7 +289,11 @@ impl CellState {
                 self.set(F::Csfi, csfi);
             }
             Stage::CalcRso => {
-                let rso = calc_rso(self.get(F::Sfc), self.get(F::Csfi));
+                let rso = if ft.is_wheat() {
+                    0.0
+                } else {
+                    calc_rso(self.get(F::Sfc), self.get(F::Csfi))
+                };
                 self.set(F::Rso, rso);
             }
             // --- deterministic C-6 blend: SROS-derived CFB -> CFC -> CROS ->
@@ -329,7 +385,15 @@ impl CellState {
                 self.set(F::Accel, accel);
             }
             Stage::CalcFireType => {
-                let fire_type = calc_fire_type(ft, self.get(F::Cfb));
+                let fire_type = if ft.is_wheat() {
+                    if self.get(F::Hros) > 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    calc_fire_type(ft, self.get(F::Cfb))
+                };
                 self.set(F::FireType, fire_type);
             }
             Stage::CalcCfc => {
@@ -344,6 +408,19 @@ impl CellState {
             }
             Stage::CalcTfc => {
                 let hros = self.get(F::Hros);
+                if ft.is_wheat() {
+                    let load = without_spread(hros, self.get(F::Gfl));
+                    for (field, value) in [
+                        (F::Ffc, f64::NAN),
+                        (F::Wfc, f64::NAN),
+                        (F::Sfc, load),
+                        (F::Cfc, 0.0),
+                        (F::Tfc, load),
+                    ] {
+                        self.set(field, value);
+                    }
+                    return;
+                }
                 for f in [F::Ffc, F::Wfc, F::Sfc, F::Cfc] {
                     let adjusted = without_spread(hros, self.get(f));
                     self.set(f, adjusted);
@@ -352,7 +429,17 @@ impl CellState {
                 self.set(F::Tfc, tfc);
             }
             Stage::CalcHfi => {
-                let hfi = calc_hfi(self.get(F::Hros), self.get(F::Tfc));
+                let head = self.get(F::Hros);
+                let tfc = self.get(F::Tfc);
+                let hfi = if ft.is_wheat() {
+                    if head == 0.0 {
+                        0.0
+                    } else {
+                        head * tfc * wheat::heat_yield(self.wheat_moisture()) / 60.0
+                    }
+                } else {
+                    calc_hfi(head, tfc)
+                };
                 self.set(F::Hfi, hfi);
             }
             Stage::CalcFireIntensityClass => {
@@ -368,6 +455,12 @@ impl CellState {
     /// `invertWindAspect` runs). `hros_override` replaces `calcROS`'s head ROS, as in [`FbpInput`].
     #[must_use]
     pub fn from_input(input: &FbpInput) -> Self {
+        Self::from_input_with_options(&input.into())
+    }
+
+    /// Create state from inputs that can use fuel-specific defaults and wheat weather.
+    #[must_use]
+    pub fn from_input_with_options(input: &FbpInputWithOptions) -> Self {
         let mut s = Self::template(
             input.fuel_type,
             StageParams {
@@ -394,7 +487,13 @@ impl CellState {
             (Field::Pc, n.pc),
             (Field::Pdf, n.pdf),
             (Field::Gfl, n.gfl),
-            (Field::Gcf, n.gcf),
+            (Field::Gc, n.gc),
+            (Field::Temp, input.temp.unwrap_or(f64::NAN)),
+            (Field::Rh, input.rh.unwrap_or(f64::NAN)),
+            (
+                Field::CheneyMfOverride,
+                input.cheney_mf_override.unwrap_or(f64::NAN),
+            ),
         ] {
             s.set(f, v);
         }
@@ -479,12 +578,22 @@ impl CellState {
 
     /// Store `v` in `f`.
     pub fn set(&mut self, f: Field, v: f64) {
-        self.values[f.index()] = v;
+        self.values[f.index()] = if f == Field::Hros && self.ft.is_wheat() {
+            wheat::injected_head(self.get(Field::Gfl), v)
+        } else {
+            v
+        };
         if f == Field::FuelType {
             // Saturating cast (NaN gives 0): an integral code converts exactly.
             #[allow(clippy::cast_possible_truncation)]
             let code = v as i32;
-            self.ft = FuelType::from_code(code);
+            let fuel = FuelType::from_code(code);
+            if self.ft.is_wheat() != fuel.is_wheat() {
+                for field in [Field::Sros, Field::Cros] {
+                    self.values[field.index()] = field.template_value();
+                }
+            }
+            self.ft = fuel;
         }
     }
 
@@ -494,8 +603,8 @@ impl CellState {
     /// [`Field::D0Override`] / [`Field::DjOverride`] / [`Field::FmcOverride`].
     #[must_use]
     pub fn template(fuel_type: i32, params: StageParams) -> Self {
-        let mut values = [0.0; Field::COUNT];
-        for f in Field::ALL {
+        let mut values = [0.0; Field::COUNT_WITH_WEATHER];
+        for f in Field::ALL_WITH_WEATHER {
             values[f.index()] = f.template_value();
         }
         let mut s = Self {
@@ -531,12 +640,12 @@ mod tests {
     #[test]
     fn get_returns_what_set_stored() {
         let mut s = CellState::template(2, params());
-        for (k, f) in Field::ALL.into_iter().enumerate() {
+        for (k, f) in Field::ALL_WITH_WEATHER.into_iter().enumerate() {
             if f != Field::FuelType {
                 s.set(f, f64::from(u32::try_from(k).unwrap()) + 0.5);
             }
         }
-        for (k, f) in Field::ALL.into_iter().enumerate() {
+        for (k, f) in Field::ALL_WITH_WEATHER.into_iter().enumerate() {
             if f != Field::FuelType {
                 assert_eq!(
                     s.get(f),

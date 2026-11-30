@@ -79,13 +79,13 @@
 //! assert_eq!(grid.get(Field::Sfc), Err(StageError::FreedRead(Field::Sfc)));
 //! ```
 
-use super::fbp::{is_valid_wx_date, FbpInput};
+use super::fbp::{is_valid_wx_date, FbpInputWithOptions};
 use super::field::Field;
 use super::foliar_moisture::calc_fme;
 use super::fuel::FuelType;
 use super::grid::{
     fill_chunks, python_non_modeled, resolve_dj, without_constant_request, GridError, GridInput,
-    NonModeled, OwnedPerCell, PerCell,
+    GridInputWithOptions, NonModeled, OwnedPerCell, PerCell,
 };
 use super::liveness::Liveness;
 use super::normalize::normalize_input;
@@ -180,7 +180,7 @@ pub enum ParamName {
 
 /// The 13 stored inputs (normalised; never freed). `fuel_type` and the
 /// `d0` / `dj` / `fmc` overrides are held separately.
-const INPUTS: [Field; 13] = [
+const INPUTS: [Field; 16] = [
     Field::Lat,
     Field::Long,
     Field::Elevation,
@@ -193,7 +193,10 @@ const INPUTS: [Field; 13] = [
     Field::Pc,
     Field::Pdf,
     Field::Gfl,
-    Field::Gcf,
+    Field::Gc,
+    Field::Temp,
+    Field::Rh,
+    Field::CheneyMfOverride,
 ];
 
 /// The six outputs of `calcFMC`.
@@ -267,10 +270,12 @@ pub struct FbpGrid {
     d0: Option<OwnedPerCell>,
     dj: Option<DjOverride>,
     fmc: Option<OwnedPerCell>,
+    legacy_input: bool,
+    has_wheat: bool,
     /// `out_request` (each field once).
     out_request: Vec<Field>,
     /// `out_request` and the `keep` list of [`FbpGrid::plan`].
-    retained: [bool; Field::COUNT],
+    retained: [bool; Field::COUNT_WITH_WEATHER],
     /// The planned stages, in canonical order.
     planned: Vec<Stage>,
     liveness: Liveness,
@@ -287,6 +292,36 @@ impl FbpGrid {
     /// A `calcFMC` input changed.
     fn bump(&mut self, input: FmcInput) {
         self.fmc_versions[input as usize] += 1;
+    }
+
+    /// Clear only retained spread cells whose fuel crosses the wheat boundary.
+    fn clear_wheat_transition_spread(&mut self, codes: &[i32]) {
+        let changed = self.fuel.iter().zip(codes).map(|(&old, &new)| {
+            FuelType::from_code(old).is_wheat() != FuelType::from_code(new).is_wheat()
+        });
+        for field in [Field::Sros, Field::Cros] {
+            let Slot::Stored(rate) = &mut self.slots[field.index()] else {
+                continue;
+            };
+            let template = field.template_value();
+            if let OwnedPerCell::Const(value) = rate {
+                if value.to_bits() == template.to_bits() || !changed.clone().any(|cell| cell) {
+                    continue;
+                }
+                if changed.clone().all(|cell| cell) {
+                    *value = template;
+                    continue;
+                }
+                *rate = OwnedPerCell::Cells(vec![*value; self.n]);
+            }
+            if let OwnedPerCell::Cells(rates) = rate {
+                for (value, changed) in rates.iter_mut().zip(changed.clone()) {
+                    if changed {
+                        *value = template;
+                    }
+                }
+            }
+        }
     }
 
     /// Runs `stage` over every cell and returns the values of `keep` (in its
@@ -307,8 +342,13 @@ impl FbpGrid {
         threads: usize,
         fuel: &[i32],
     ) -> Result<Vec<Vec<f64>>, StageError> {
-        let mut sources: Vec<(Field, PerCell<'_>)> = Vec::with_capacity(stage.reads().len());
-        for &f in stage.reads() {
+        let reads = if self.has_wheat {
+            stage.reads_with_weather()
+        } else {
+            stage.reads()
+        };
+        let mut sources: Vec<(Field, PerCell<'_>)> = Vec::with_capacity(reads.len());
+        for &f in reads {
             // the fuel code is loaded per cell below
             if f != Field::FuelType {
                 let p = self.view(f).ok_or(StageError::Freed { field: f, stage })?;
@@ -334,6 +374,8 @@ impl FbpGrid {
         );
         let dj = self.dj.as_ref().map(|d| d.resolved.as_per_cell());
         let wx_date = self.wx_date;
+        let load = self.optional_input(Field::Gfl);
+        let curing = self.optional_input(Field::Gc);
         fill_chunks(self.n, threads, &mut out, |start, len, part| {
             // A stage reads only its declared fields, so one state serves the
             // whole chunk once those are loaded for each cell.
@@ -341,11 +383,22 @@ impl FbpGrid {
             for j in 0..len {
                 let i = start + j;
                 let code = fuel[i];
-                s.set(Field::FuelType, f64::from(code));
-                for (f, p) in &sources {
-                    s.set(*f, p.at(i));
-                }
                 let ft = FuelType::from_code(code);
+                s.set(Field::FuelType, f64::from(code));
+                if ft.is_wheat() {
+                    s.set(
+                        Field::Gfl,
+                        super::normalize::grass_input(Field::Gfl, load.map(|v| v.at(i)), ft),
+                    );
+                }
+                for (f, p) in &sources {
+                    let value = match *f {
+                        Field::Gfl => super::normalize::grass_input(*f, load.map(|v| v.at(i)), ft),
+                        Field::Gc => super::normalize::grass_input(*f, curing.map(|v| v.at(i)), ft),
+                        _ => p.at(i),
+                    };
+                    s.set(*f, value);
+                }
                 // Invalid/masked fuels are absent from the Python canopy
                 // lookup loop. Preserve the consumed state at this boundary;
                 // the legacy scalar stage composition remains unchanged.
@@ -379,7 +432,7 @@ impl FbpGrid {
                         o[j] = s.get(*f);
                     }
                 } else {
-                    let mut cell = FbpInput::new(code, wx_date);
+                    let mut cell = FbpInputWithOptions::new(code, wx_date);
                     cell.ffmc = ffmc.at(i);
                     cell.slope_pct = slope.at(i);
                     cell.bui = bui.at(i);
@@ -393,10 +446,18 @@ impl FbpGrid {
         Ok(out)
     }
 
+    fn curing_name(&self) -> &'static str {
+        if self.legacy_input {
+            Field::Gc.name()
+        } else {
+            Field::Gc.canonical_name()
+        }
+    }
+
     /// Every computed field back to its template, the liveness bookkeeping
     /// restarted and the `calcFMC` record dropped.
     fn discard_computed(&mut self) {
-        for f in Field::ALL {
+        for f in Field::ALL_WITH_WEATHER {
             if is_computed(f) {
                 self.slots[f.index()] = Slot::Never;
             }
@@ -406,9 +467,9 @@ impl FbpGrid {
         self.store_fmc_override();
     }
 
-    /// The stored inputs as a [`GridInput`] for the fused pass.
-    fn grid_input(&self) -> GridInput<'_> {
-        GridInput {
+    /// The stored inputs for the fused pass.
+    fn grid_input(&self) -> GridInputWithOptions<'_> {
+        GridInputWithOptions {
             fuel_type: &self.fuel,
             lat: self.input(Field::Lat),
             long: self.input(Field::Long),
@@ -417,8 +478,11 @@ impl FbpGrid {
             aspect_deg: self.input(Field::AspectIn),
             pct_conifer: self.input(Field::Pc),
             pct_dead_fir: self.input(Field::Pdf),
-            grass_fuel_load: self.input(Field::Gfl),
-            grass_curing: self.input(Field::Gcf),
+            grass_fuel_load: self.optional_input(Field::Gfl),
+            grass_curing: self.optional_input(Field::Gc),
+            temp: self.optional_input(Field::Temp),
+            rh: self.optional_input(Field::Rh),
+            cheney_mf_override: self.optional_input(Field::CheneyMfOverride),
             ws: self.input(Field::Ws),
             wd: self.input(Field::WdIn),
             ffmc: self.input(Field::Ffmc),
@@ -433,9 +497,14 @@ impl FbpGrid {
 
     /// A stored input.
     fn input(&self, field: Field) -> PerCell<'_> {
+        self.optional_input(field)
+            .unwrap_or(PerCell::Const(f64::NAN))
+    }
+
+    fn optional_input(&self, field: Field) -> Option<PerCell<'_>> {
         match &self.slots[field.index()] {
-            Slot::Input(v) => v.as_per_cell(),
-            _ => PerCell::Const(f64::NAN),
+            Slot::Input(v) => Some(v.as_per_cell()),
+            _ => None,
         }
     }
 
@@ -509,14 +578,17 @@ impl FbpGrid {
 
     /// Replace a stored input, normalised.
     fn set_input(&mut self, field: Field, values: &OwnedPerCell) {
-        self.slots[field.index()] =
-            Slot::Input(normalized(field, values.as_per_cell(), &self.fuel));
+        self.slots[field.index()] = Slot::Input(if matches!(field, Field::Gfl | Field::Gc) {
+            values.clone()
+        } else {
+            normalized(field, values.as_per_cell(), &self.fuel)
+        });
     }
 
     /// The routes of [`FbpGrid::set`] and [`FbpGrid::set_const`].
     fn store(&mut self, field: Field, values: OwnedPerCell) -> Result<(), StageError> {
         let values = super::input_range::check(field, values.as_per_cell(), &self.fuel)
-            .map_err(StageError::InputRange)?
+            .map_err(|error| StageError::InputRange(error.with_curing_name(self.curing_name())))?
             .unwrap_or(values);
         match field {
             Field::FuelType | Field::D0Override | Field::DjOverride | Field::FmcOverride => {
@@ -550,10 +622,38 @@ impl FbpGrid {
                 }
             }
             f => {
+                let mut values = values;
                 if f == Field::Hros {
                     // an injected head ROS has no growth provenance
                     self.slots[Field::HrosGrowthNan.index()] =
                         Slot::Stored(OwnedPerCell::Const(0.0));
+                    if self
+                        .fuel
+                        .iter()
+                        .any(|&code| FuelType::from_code(code).is_wheat())
+                    {
+                        let load = self.optional_input(Field::Gfl);
+                        values = OwnedPerCell::Cells(
+                            self.fuel
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &code)| {
+                                    let ft = FuelType::from_code(code);
+                                    let injected = values.at(i);
+                                    if ft.is_wheat() {
+                                        let load = super::normalize::grass_input(
+                                            Field::Gfl,
+                                            load.map(|v| v.at(i)),
+                                            ft,
+                                        );
+                                        super::wheat::injected_head(load, injected)
+                                    } else {
+                                        injected
+                                    }
+                                })
+                                .collect(),
+                        );
+                    }
                 }
                 if FMC_OUTPUTS.contains(&f) {
                     self.fmc_record = None;
@@ -610,6 +710,112 @@ impl FbpGrid {
         }
     }
 
+    /// Validate replacements together against the prospective fuel, then apply them.
+    ///
+    /// `None` clears an optional wheat weather, grass load or curing input.
+    /// Required inputs must have values. Computed fields use `set`.
+    /// Switching between wheat and other fuels clears retained surface and
+    /// crown spread rates on the changed cells.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid field, length, or range. On error the
+    /// grid retains its previous inputs and results.
+    pub fn apply_inputs(
+        &mut self,
+        fuel: Option<&[i32]>,
+        updates: &[(Field, Option<PerCell<'_>>)],
+    ) -> Result<(), GridError> {
+        let codes = fuel.unwrap_or(&self.fuel);
+        if codes.len() != self.n {
+            return Err(GridError::LengthMismatch {
+                name: "fuel_type",
+                expected: self.n,
+                found: codes.len(),
+            });
+        }
+        let reactivate =
+            self.fuel.iter().zip(codes).any(|(old, new)| {
+                !matches!(old, 1..=20 | 30..=32) && matches!(new, 1..=20 | 30..=32)
+            });
+        let mut prepared = Vec::new();
+        for &(field, value) in updates {
+            if !INPUTS.contains(&field) {
+                return Err(GridError::InvalidInputUpdate(field));
+            }
+            if let Some(value) = value {
+                if !value.check_len(self.n) {
+                    return Err(GridError::LengthMismatch {
+                        name: if field == Field::Gc {
+                            self.curing_name()
+                        } else {
+                            field.canonical_name()
+                        },
+                        expected: self.n,
+                        found: value.supplied_len(),
+                    });
+                }
+            } else if !matches!(
+                field,
+                Field::Gfl | Field::Gc | Field::Temp | Field::Rh | Field::CheneyMfOverride
+            ) {
+                return Err(GridError::InvalidInputUpdate(field));
+            }
+        }
+        for field in INPUTS {
+            let replacement = updates.iter().rev().find(|(name, _)| *name == field);
+            if let Some(&(_, value)) = replacement {
+                let adjusted = value
+                    .map(|p| {
+                        super::input_range::check(field, p, codes)
+                            .map(|v| v.unwrap_or_else(|| p.into()))
+                    })
+                    .transpose()
+                    .map_err(|error| {
+                        GridError::InputRange(error.with_curing_name(self.curing_name()))
+                    })?;
+                prepared.push((field, adjusted));
+            } else if reactivate {
+                if let Some(value) = self.optional_input(field) {
+                    if let Some(adjusted) =
+                        super::input_range::check(field, value, codes).map_err(|error| {
+                            GridError::InputRange(error.with_curing_name(self.curing_name()))
+                        })?
+                    {
+                        prepared.push((field, Some(adjusted)));
+                    }
+                }
+            }
+        }
+        if let Some(codes) = fuel {
+            self.clear_wheat_transition_spread(codes);
+            self.fuel = codes.to_vec();
+            self.has_wheat = codes.iter().any(|&code| matches!(code, 30..=32));
+            if self.legacy_input {
+                self.liveness.set_wheat_dependencies(self.has_wheat);
+            }
+            self.fmc_record = None;
+        }
+        for (field, values) in prepared {
+            if let Some(values) = values {
+                self.set_input(field, &values);
+            } else {
+                self.slots[field.index()] = Slot::Never;
+            }
+            match field {
+                Field::Lat => self.bump(FmcInput::Lat),
+                Field::Long => self.bump(FmcInput::Long),
+                Field::Elevation => self.bump(FmcInput::Elevation),
+                Field::WdIn | Field::AspectIn => {
+                    self.slots[Field::Wd.index()] = Slot::Never;
+                    self.slots[Field::Aspect.index()] = Slot::Never;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// How many supplied `dj` override values the resolution for the current
     /// `wx_date` changed by clipping (below 1, or above 365/366; flooring a
     /// fraction and NaN do not count; a constant is one value); 0 without a
@@ -649,8 +855,35 @@ impl FbpGrid {
                     if ft.is_modeled() {
                         v
                     } else {
-                        python_non_modeled(field, ft, &FbpInput::new(code, self.wx_date), v)
+                        python_non_modeled(
+                            field,
+                            ft,
+                            &FbpInputWithOptions::new(code, self.wx_date),
+                            v,
+                        )
                     }
+                })
+                .collect());
+        }
+        if matches!(field, Field::Gfl | Field::Gc) {
+            let values = self.optional_input(field);
+            let rule = super::input_range::rule(field);
+            return Ok(self
+                .fuel
+                .iter()
+                .enumerate()
+                .map(|(i, &code)| {
+                    let fuel = FuelType::from_code(code);
+                    let value = values.map(|v| v.at(i));
+                    if self.legacy_input && matches!(fuel, FuelType::Unknown(_)) {
+                        // Unvalidated inputs can be read before reactivating a cell.
+                        if let Some(value) =
+                            value.filter(|&v| rule.is_some_and(|r| !r.unchanged(v)))
+                        {
+                            return value;
+                        }
+                    }
+                    super::normalize::grass_input(field, value, fuel)
                 })
                 .collect());
         }
@@ -700,7 +933,7 @@ impl FbpGrid {
     ///
     /// Every input is copied and normalised as [`fbp::run`](crate::cffbps::fbp::run)
     /// does (negative `slope`, `ws`, `ffmc`, `bui`, `pc`, `pdf`, `gfl` clamp to
-    /// 0, a negative aspect becomes 270, a zero `gcf` becomes 0.1, `long` is
+    /// 0, a negative aspect becomes 270, a zero `gc` becomes 0.1, `long` is
     /// stored as its magnitude); the normalisation is idempotent. The `d0` /
     /// `dj` overrides of `input` are stored as with
     /// [`FbpGrid::set_override`]. The plan is every stage.
@@ -711,7 +944,23 @@ impl FbpGrid {
     /// its order: [`GridError::InvalidDate`], [`GridError::LengthMismatch`],
     /// [`GridError::InfiniteDj`].
     pub fn new(input: &GridInput<'_>, out_request: &[Field]) -> Result<Self, GridError> {
-        let input = &GridInput {
+        let mut grid = Self::new_with_options(&input.into(), out_request)
+            .map_err(GridError::with_legacy_curing_name)?;
+        grid.legacy_input = true;
+        grid.liveness.set_wheat_dependencies(grid.has_wheat);
+        Ok(grid)
+    }
+
+    /// Build a staged grid with optional wheat weather, load and curing.
+    ///
+    /// # Errors
+    ///
+    /// The checks of [`super::grid::run_grid_fields_with_options`].
+    pub fn new_with_options(
+        input: &GridInputWithOptions<'_>,
+        out_request: &[Field],
+    ) -> Result<Self, GridError> {
+        let input = &GridInputWithOptions {
             d0: without_constant_request(input.d0),
             dj: without_constant_request(input.dj),
             fmc: without_constant_request(input.fmc),
@@ -721,7 +970,7 @@ impl FbpGrid {
         let mut corrections = Vec::new();
         let input = super::input_range::checked_grid(input, &mut corrections)
             .map_err(GridError::InputRange)?;
-        let mut slots = vec![Slot::Never; Field::COUNT];
+        let mut slots = vec![Slot::Never; Field::COUNT_WITH_WEATHER];
         for (f, p) in [
             (Field::Lat, input.lat),
             (Field::Long, input.long),
@@ -730,14 +979,23 @@ impl FbpGrid {
             (Field::AspectIn, input.aspect_deg),
             (Field::Pc, input.pct_conifer),
             (Field::Pdf, input.pct_dead_fir),
-            (Field::Gfl, input.grass_fuel_load),
-            (Field::Gcf, input.grass_curing),
             (Field::Ws, input.ws),
             (Field::WdIn, input.wd),
             (Field::Ffmc, input.ffmc),
             (Field::Bui, input.bui),
         ] {
             slots[f.index()] = Slot::Input(normalized(f, p, input.fuel_type));
+        }
+        for (field, values) in [
+            (Field::Gfl, input.grass_fuel_load),
+            (Field::Gc, input.grass_curing),
+            (Field::Temp, input.temp),
+            (Field::Rh, input.rh),
+            (Field::CheneyMfOverride, input.cheney_mf_override),
+        ] {
+            if let Some(values) = values {
+                slots[field.index()] = Slot::Input(values.into());
+            }
         }
         let dj = match (input.dj, resolved) {
             (Some(supplied), Some(resolved)) => Some(DjOverride {
@@ -762,10 +1020,13 @@ impl FbpGrid {
             d0: input.d0.map(OwnedPerCell::from),
             dj,
             fmc: input.fmc.map(OwnedPerCell::from),
+            legacy_input: false,
+            has_wheat: input.fuel_type.iter().any(|&code| matches!(code, 30..=32)),
             out_request: unique,
-            retained: [false; Field::COUNT],
+            retained: [false; Field::COUNT_WITH_WEATHER],
             planned: Stage::ALL.to_vec(),
-            liveness: Liveness::new(&Stage::ALL),
+            // Extended grids can switch fuels while a stage plan is active.
+            liveness: Liveness::new(&Stage::ALL, true),
             phase: Phase::Fresh,
             fmc_versions: [0; 7],
             fmc_record: None,
@@ -790,7 +1051,7 @@ impl FbpGrid {
             .filter(|s| stages.contains(s))
             .collect();
         self.liveness.replan(&self.planned);
-        self.retained = [false; Field::COUNT];
+        self.retained = [false; Field::COUNT_WITH_WEATHER];
         for f in self.out_request.iter().chain(keep) {
             self.retained[f.index()] = true;
         }
@@ -859,7 +1120,7 @@ impl FbpGrid {
             NonModeled::PythonCompat,
             resolved,
         );
-        for f in Field::ALL {
+        for f in Field::ALL_WITH_WEATHER {
             if is_computed(f) {
                 self.slots[f.index()] = Slot::Freed;
             }
@@ -903,7 +1164,7 @@ impl FbpGrid {
     ///
     /// [`StageError::AfterFused`] after [`FbpGrid::run_fused`] (call
     /// [`FbpGrid::reset`] first); [`StageError::Freed`] for the first field
-    /// the stage reads (in [`Stage::reads`] order) that was dropped. Nothing
+    /// the stage reads that was dropped. Nothing
     /// changes on an error.
     pub fn run_stage(&mut self, stage: Stage, threads: usize) -> Result<(), StageError> {
         self.run_stage_with_fuel(stage, threads, None)
@@ -916,7 +1177,7 @@ impl FbpGrid {
     /// `set(Hros, ..)` also resets the `hros_growth_nan` provenance to 0,
     /// and setting a `calcFMC` output makes the next `calcFMC` recompute. Setting
     /// `fmc` sets the `fmc` override (see [`FbpGrid::set_override`]). On
-    /// an input (`lat long elevation slope pc pdf gfl gcf ws ffmc bui`) it
+    /// an input (`lat long elevation slope pc pdf gfl gc ws ffmc bui`) it
     /// replaces the stored input, normalised like [`FbpGrid::new`], and
     /// persists across `reset` and `run_fused`. `wd` / `wd_in` and `aspect` /
     /// `aspect_in` replace the wind direction / aspect input and discard the
@@ -957,35 +1218,7 @@ impl FbpGrid {
     /// [`GridError::LengthMismatch`] (name `fuel_type`) unless there is one
     /// code per cell.
     pub fn set_fuel(&mut self, codes: &[i32]) -> Result<(), GridError> {
-        if codes.len() != self.n {
-            return Err(GridError::LengthMismatch {
-                name: "fuel_type",
-                expected: self.n,
-                found: codes.len(),
-            });
-        }
-        let mut updates = Vec::new();
-        if self
-            .fuel
-            .iter()
-            .zip(codes)
-            .any(|(old, new)| !(1..=20).contains(old) && (1..=20).contains(new))
-        {
-            for &field in &INPUTS {
-                if let Some(values) = super::input_range::check(field, self.input(field), codes)
-                    .map_err(GridError::InputRange)?
-                {
-                    updates.push((field, values));
-                }
-            }
-        }
-        for (field, values) in updates {
-            self.set_input(field, &values);
-        }
-        self.fuel = codes.to_vec();
-        // the Python values of non-modeled cells depend on the fuel
-        self.fmc_record = None;
-        Ok(())
+        self.apply_inputs(Some(codes), &[])
     }
 
     /// Store an explicit `d0` ([`Field::D0Override`]), `dj`
@@ -1109,7 +1342,7 @@ fn normalized(field: Field, p: PerCell<'_>, fuel: &[i32]) -> OwnedPerCell {
                 .iter()
                 .zip(fuel)
                 .map(|(&v, code)| {
-                    if (1..=20).contains(code) {
+                    if matches!(code, 1..=20 | 30..=32) {
                         normalize_input(field, v)
                     } else {
                         normalize(v)
@@ -1128,7 +1361,7 @@ mod tests {
 
     #[test]
     fn the_stored_inputs_are_the_non_computed_fields() {
-        let not_computed: Vec<Field> = Field::ALL
+        let not_computed: Vec<Field> = Field::ALL_WITH_WEATHER
             .into_iter()
             .filter(|f| !is_computed(*f))
             .collect();

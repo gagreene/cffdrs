@@ -39,8 +39,9 @@
 //!
 //! - All floating-point values are `f64`, including code-like outputs such as
 //!   `fire_type` and `fi_class`.
-//! - Fuel codes: 1..=18 are the modeled fuels (C-1 to S-3), 19 is non-fuel and
-//!   20 is water. Non-modeled codes give NaN behaviour, not an error
+//! - Fuel codes 1..=18 cover C-1 to S-3, and 30..=32 cover the Cheney grass
+//!   models also used for wheat. Code 19 is non-fuel and 20 is water.
+//!   Non-modeled codes give NaN behaviour
 //!   ([`cffbps::grid::NonModeled::PythonCompat`] gives the Python package's values
 //!   instead).
 //! - A NaN input is a missing/masked cell and propagates to the outputs that
@@ -63,6 +64,16 @@
 //! (`FbpResult::default()` still works). The input types [`cffbps::fbp::FbpInput`] and
 //! [`cffbps::grid::GridInput`] stay constructible by struct literal on purpose;
 //! [`cffbps::fbp::FbpInput::new`] is the forward-compatible constructor.
+//!
+//! # Changes in 0.5.1
+//!
+//! The crate adds the Cheney grass and wheat models as fuels 30–32. Grass
+//! curing can be set with [`cffbps::fbp::FbpInput::set_gc`] or read with
+//! [`cffbps::fbp::FbpInput::gc`]. Use [`cffbps::field::Field::Gc`] in staged
+//! calculations. The original numeric `gcf` field and `Field::Gcf` work with
+//! a deprecation warning and are scheduled for removal in the next release.
+//! [`cffbps::fbp::FbpInputWithOptions`] and [`cffbps::grid::GridInputWithOptions`]
+//! support wheat weather inputs and fuel-specific load and curing defaults.
 //!
 //! # Changes in 0.5.0
 //!
@@ -97,7 +108,7 @@
 //! [`cffbps::grid::BehaviourGrids`]; `run_grid` now returns a `Result` instead of
 //! panicking on bad input.
 //!
-//! Current versions are core 0.5.0 and `cffdrs-py` 0.4.0 (the Python
+//! Current versions are core 0.5.1 and `cffdrs-py` 0.4.1 (the Python
 //! distribution). The historical core 0.2.0 release had an independent binding version.
 //!
 //! # Developing

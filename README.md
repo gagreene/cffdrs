@@ -69,8 +69,8 @@ The repository is a mixed Python/Rust project. Python package sources live under
   `cffdrs-fire` Python wheel.
 
 The Python implementation is the behavioral reference. The Python distribution
-`cffdrs-fire` is **0.4.0** and imports as `cffdrs`. The independent
-`cffdrs-fire` Rust core is **0.5.0**.
+`cffdrs-fire` is **0.4.1** and imports as `cffdrs`. The independent
+`cffdrs-fire` Rust core is **0.5.1**.
 `cffdrs._rust.FbpGrid` is a low-level stateful grid in a private extension module;
 normal Python callers use `FBP`, which prepares inputs and exports reference-compatible
 results. Keeping `rust/` beside `src/` separates the Cargo workspace from Python imports.
@@ -78,6 +78,17 @@ results. Keeping `rust/` beside `src/` separates the Cargo workspace from Python
 Wheels use `cp311-abi3` (one per platform). The release workflow tests Python
 3.11–3.14. Future CPython ABI compatibility does not certify future NumPy/SciPy
 support or untested dependency combinations. Free-threaded Python is unsupported.
+
+## Changes in Python 0.4.1 and Rust core 0.5.1
+
+- **Cheney grass and wheat.** Fuel codes 30–32 add the natural, cut or grazed,
+  and eaten-out grass spread models and their corresponding wheat applications.
+  See [Cheney grass and wheat fuel types](#cheney-grass-and-wheat-fuel-types).
+- **Grass curing.** Use `gc` for grass curing. The `gcf` alias is deprecated and
+  is scheduled for removal in the next release.
+- **Raster inputs.** A scalar fuel code applies across the weather raster.
+  A foliar override can supply the grid shape, and Python multiprocessing
+  returns a full raster for each requested output.
 
 ## Changes in Python 0.4.0 and Rust core 0.5.0
 
@@ -223,7 +234,7 @@ Mask nodata cells or represent them with NaN before passing the grid to FBP.
 | Inputs | Inclusive range | Absolute rounding tolerance |
 |---|---|---|
 | `ffmc` | 0–101 | 1e-5 |
-| `pc`, `pdf`, `gcf` (%) | 0–100 | 1e-5 |
+| `pc`, `pdf`, `gc` (%) | 0–100 | 1e-5 |
 | `wd`, `aspect` (°) | 0–360 | 5e-5° |
 | `lat`, `long` (°) | −90–90 and −180–180, respectively | 5e-5° |
 | `bui`, `ws`, `slope`, `gfl` | At least zero | 1e-6 |
@@ -233,7 +244,76 @@ so the combined wind speed equals the original wind speed. Small roundoff
 outside a bound snaps to the bound. For larger finite deviations, opt in with
 `FBP.initialize(..., out_of_range='clip')` to receive an `InputRangeWarning`
 per clipped field. Infinities raise in either mode. Use whole-field assignment
-or `setParams` for checked edits. Direct NumPy slice writes bypass those checks.
+or `setParams` for checked edits. The Python backend also rechecks fuel array
+edits when calculations resume. Other NumPy slice writes bypass range checks.
+
+### Cheney grass and wheat fuel types
+
+Use `gc` for grass curing (%) in each CFFBPS backend. The old Python keyword,
+attribute, and `setParams` key `gcf` emit a `DeprecationWarning` and will be
+removed in the next release.
+
+Fuel codes 30–32 select the natural, cut or grazed, and eaten-out grass
+rate-of-spread models of Cheney et al. (1998) in the Python, Rust, and
+experimental CuPy backends. The models apply to the corresponding fully cured
+wheat conditions in the table, as evaluated by Cruz, Hurley, Bessell and Sullivan
+in 2020. [Cheney et al. (1998)](https://doi.org/10.1071/WF9980001) ·
+[Fire behaviour in wheat crops – effect of fuel structure on rate of fire spread](https://doi.org/10.1071/WF19139)
+
+| Code | Label | Cheney grass model | Corresponding wheat condition | Terrain reference | Wheat consumption default |
+|---|---|---|---|---|---:|
+| 30 | `WHEAT_UNHARVESTED` | Natural grass | Unharvested wheat | O-1b | 0.53 kg/m² |
+| 31 | `WHEAT_HARVESTED` | Cut or grazed grass | Harvested wheat | O-1a | 0.39 kg/m² |
+| 32 | `WHEAT_BALED` | Eaten-out grass | Harvested and baled wheat | O-1a | 0.32 kg/m² |
+
+For grassland runs, select the code for the fuel structure and supply the
+site's curing (`gc`) and consumed fuel load (`gfl`). The defaults apply
+whenever these inputs are omitted and reflect the wheat application.
+
+```python
+import numpy as np
+from cffdrs.cffbps import FBP
+
+site = dict(wx_date=20240715, lat=55., long=-110., elevation=500.,
+            slope=40., aspect=180., ws=20., wd=270.,
+            out_request=['hros', 'bros', 'wsv', 'raz', 'hfi'])
+wheat = FBP()
+wheat.initialize(fuel_type=30, temp=30., rh=20., **site)
+head, back, effective_wind, heading, intensity = wheat.runFBP()
+
+mixed = FBP()
+mixed.initialize(fuel_type=np.array([2, 30, 31, 32]),
+                 ffmc=np.array([90., np.nan, np.nan, np.nan]),
+                 bui=np.array([80., np.nan, np.nan, np.nan]),
+                 cheney_mf_override=np.array([np.nan, 6., 6., 6.]), **site)
+mixed.runFBP()
+```
+
+Supply air temperature `temp` in °C and relative humidity `rh` in percent for
+the AM60 estimate. A finite `cheney_mf_override` gives measured standing
+dead-fuel moisture in percent and takes precedence cell by cell. Relative
+humidity and resolved moisture are clipped to 0–100% and 2–24%. Unavailable
+weather stays missing. Wheat-only runs can omit FFMC and BUI. Mixed runs may
+leave those inputs masked on wheat cells and wheat weather masked on other fuels.
+
+Omitted `gc` uses 100% on wheat. The curing function accepts 20–100%, with
+the empirical wheat comparison at 100%. Omitted or masked `gfl` uses the
+crop-specific value in the table. Supply a measured estimate to override the
+default. To restore the fuel-specific defaults after an override, set `gfl`
+or `gc` to `None` via `setParams`. Zero load gives zero spread and intensity.
+Final consumption also goes to zero when head spread goes to zero. Crown contributions are zero,
+and FBP ISI and buildup diagnostics are missing on wheat.
+
+This implementation follows the [ConPyro conventions](https://github.com/gagreene/conpyro/blob/b388db795b654c7ade80cf3ed342eb6e976ede67/docs/reference/cheney_cruz/REFERENCE.md)
+for [Cruz et al. (2015) curing](https://doi.org/10.1071/WF14146), the Spark
+low-wind and backing ellipse branches, and
+[Alexander (1982) heat yield](https://doi.org/10.1139/b82-048). On slopes, the
+specified O-1 reference curve supplies an equivalent wind for the Cheney head
+and backing rates. This terrain method and the FBP open-fuel acceleration
+parameter have no wheat-specific calibration. CuPy supports the same wheat
+weather inputs on mixed rasters. Pass `return_array_as='cupy'` to CuPy's
+`initialize` to keep raster outputs on the GPU. When changing fuel and its
+required weather together, pass both in one `setParams` call.
 
 ### Scalar example
 
@@ -281,7 +361,10 @@ hros, hfi, fire_type = fbp.runFBP()
 ```
 
 For large rasters, use Rust `threads=`. Python-only
-`cffdrs.cffbps.python.fbpMultiprocessArray(...)` splits inputs into worker blocks.
+`cffdrs.cffbps.python.fbpMultiprocessArray(...)` splits `(layers, rows, columns)`
+inputs into worker blocks.
+It returns a full raster for each requested field, including fields derived from
+scalar inputs.
 
 ### Running stage by stage (and growth percentiles)
 
@@ -303,22 +386,28 @@ fbp.calcISI_RSI_BE(); fbp.calcROS()
 hros = fbp.getParams(['hros'])[0]
 ```
 
-`initialize(..., d0=..., dj=..., fmc=...)` (or `set_override`, `setParams`, `calcFMC(...)`) override the
+In Python and Rust, `initialize(..., d0=..., dj=..., fmc=...)` (or `set_override`, `setParams`, `calcFMC(...)`) override the
 calculated foliar moisture quantities: a value you give is used by every later `runFBP` until you replace
 it, clear it with `None`, or call `initialize` again; anything you do not give is calculated. A given `fmc`
 also gives the matching foliar moisture effect (`fme`), and NaN or masked cells are missing values.
+If the other inputs each have one value, a multi-cell override supplied to
+`initialize` can define the raster shape. Multiple override arrays must have
+broadcast-compatible dimensions, and later overrides must broadcast to the
+established grid shape.
 
 In an override **array**, a negative value (please use -1) asks for that cell to be calculated while the other cells
 take your values: `fmc=[95, -1, 110]` gives the cell 0 and 2 values and calculates cell 1 when `calcFMC` (or `runFBP`)
 runs. A negative scalar is the same as `None`. Until `calcFMC` runs, calculated cells of `fmc` and `fme` are NaN (nothing
 is calculated for you when you change a value: run the stages yourself). Other inputs are not given a calculate value.
 
+CuPy accepts `d0` and `dj` rasters at initialization and uses the supplied day values directly.
+
 **Missing data must be masked.** The package only knows masked cells (`np.ma` arrays) and NaN as missing; a nodata value
 such as -999 is an ordinary number. Mask it before `initialize`, for example `np.ma.masked_equal(arr, -999)` or
 rasterio's `src.read(1, masked=True)`. Negative `ws`, `ffmc`, `bui`, `pc`, `pdf` and `gfl` are set to 0, so an unmasked
 -999 gives a plausible-looking wrong result.
 
-**The fuel grid mask applies to every dataset.** A cell whose fuel is masked or invalid (not 1-20) is missing in every
+**The fuel grid mask applies to every dataset.** Valid codes are 1–20 and 30–32. A cell whose fuel is masked or invalid is missing in every
 input and override, so its outputs are as for an invalid fuel with all other inputs missing (floats NaN, `fire_type` 0,
 `fi_class` -99, `dj` 0, and `fuel_type` 0). Non-fuel (19) and water (20) are valid codes and are not masked.
 
@@ -340,16 +429,17 @@ are plain `numpy.ndarray`, never masked arrays. Most computed floats are
 and injected results can preserve their dtype. Prepared array fuel is normally
 `int8`; scalar fuel mixed with arrays can retain `int64`. `fire_type` and
 `fi_class` arrays are `int64` (masked values 0 and -99 respectively). `dj` is
-`int64` when complete, `float64` with NaN when an override is missing. Fuel
-exports retain the prepared code beneath a mask. Missing values follow each
+`int64` when complete, `float64` with NaN when an override is missing. Masked
+and invalid fuel cells export code 0. Missing values follow each
 field's dependencies, not a blanket mask of every output, with one exception: fuel
 consumption (`ffc`, `wfc`, `sfc`, `cfc`, `tfc`) follows the spread, so it is 0 where the head
 rate of spread is 0 (for example D-2 with BUI below 70) and NaN where it is NaN.
 
 All-scalar inputs export Python scalars. Legacy masked/non-modeled cases can
 export floating zero even for nominal integer fields; missing explicit dates
-export NaN. Rust expands every result to the full grid shape; Python can keep
-scalar-derived results at `(1,)` and has legacy 0-d export differences.
+export NaN. With raster inputs, a scalar fuel code applies to every cell.
+Rust expands every result to the full grid shape. Python can keep scalar inputs
+and fields derived from them at `(1,)` and has legacy 0-d export differences.
 See [the detailed output contract](https://github.com/gagreene/cffdrs/blob/master/docs/CODEBASE.md#outputs-and-intentional-differences)
 for these measured exceptions.
 
@@ -375,11 +465,16 @@ The CuPy backend was last run on one NVIDIA RTX 5090 (CUDA 13.3, Python 3.14, `c
 from cffdrs.cffbps.cupy import FBP   # requires cupy + CUDA
 ```
 
-> **Experimental — not held to reference parity.** This backend is frozen at the
-> pre-refactor monolith, defaults to `float32`, and predates the reference
-> package's masked-array NaN-propagation fixes. It does **not** reproduce the
-> golden snapshots and has no parity test. Use `from cffdrs.cffbps import FBP`
-> (the validated CPU backends) for validated results.
+To reuse a CuPy model, edit its `fuel_type` array in place or use `setParams`
+to replace it. Pass a fuel change and any required weather changes together
+in one `setParams` call. Array updates can broadcast to the existing grid.
+The next `runFBP()` recomputes spread, consumption, and intensity for the
+current fuels and inputs.
+
+> **Experimental GPU backend.** Legacy fuels retain the older CuPy
+> implementation and its missing-data conventions. CuPy defaults to `float32`.
+> The Cheney grass and wheat models are checked against the same ConPyro
+> fixtures as the CPU backends.
 
 ## Fire Weather Index System (`cffdrs.cffwis`)
 

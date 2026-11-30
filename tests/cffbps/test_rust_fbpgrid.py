@@ -21,7 +21,7 @@ STAGES = (
 def inputs(shape=()):
     return dict(fuel_type=np.full(shape, 2, dtype=np.int32), lat=52., long=-115.,
                 elevation=800., slope=10., aspect=180., pc=50., pdf=35., gfl=.35,
-                gcf=80., ws=20., wd=270., ffmc=90., bui=80., wx_date=20230615)
+                gc=80., ws=20., wd=270., ffmc=90., bui=80., wx_date=20230615)
 
 
 def make(**kwargs):
@@ -212,7 +212,7 @@ def test_threads_identical(size):
 
 
 def test_core_version():
-    assert _rust.__core_version__ == '0.5.0'
+    assert _rust.__core_version__ == '0.5.1'
 
 
 

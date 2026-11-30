@@ -13,6 +13,7 @@ use cffdrs_fire::fbp::{run, FbpInput};
 use std::hint::black_box;
 use std::time::Instant;
 
+#[allow(deprecated)]
 fn main() {
     const CELLS: usize = 200_000;
     const REPEATS: usize = 9;
@@ -25,8 +26,6 @@ fn main() {
     };
     let inputs: Vec<FbpInput> = (0..CELLS)
         .map(|k| FbpInput {
-            fuel_type: 1 + (k % 18) as i32,
-            wx_date: 20_230_615,
             lat: 45.0 + 17.0 * unit(),
             long: -125.0 + 35.0 * unit(),
             elevation: 1800.0 * unit(),
@@ -45,6 +44,7 @@ fn main() {
             dj_override: None,
             fmc_override: None,
             hros_override: None,
+            ..FbpInput::new(1 + (k % 18) as i32, 20_230_615)
         })
         .collect();
     let mut ns_per_cell: Vec<f64> = (0..REPEATS)

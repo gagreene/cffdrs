@@ -63,6 +63,10 @@ def native_fbp_extension() -> ModuleType:
     for symbol in ("FbpGrid", "run_fbp_grid"):
         if not callable(getattr(extension, symbol, None)):
             raise ImportError(f"missing FBP binding {symbol} in cffdrs-fire")
+    if not callable(getattr(extension.FbpGrid, "apply_inputs", None)):
+        raise ImportError("missing FBP grid input updates in cffdrs-fire")
+    if not getattr(extension.FbpGrid, "SUPPORTS_GC", False):
+        raise ImportError("missing gc grass curing support in cffdrs-fire. Rebuild or update the native extension")
     return extension
 
 

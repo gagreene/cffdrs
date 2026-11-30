@@ -134,13 +134,13 @@ fn from_input_stores_the_normalised_inputs() {
     input.ws = -2.0;
     input.wd = 90.0;
     input.long = -115.0;
-    input.gcf = 0.0;
+    input.set_gc(0.0);
     let s = CellState::from_input(&input);
     assert_eq!(s.get(Field::Slope), 0.0);
     assert_eq!(s.get(Field::AspectIn), 270.0);
     assert_eq!(s.get(Field::Ws), 0.0);
     assert_eq!(s.get(Field::Long), 115.0);
-    assert_eq!(s.get(Field::Gcf), 0.1);
+    assert_eq!(s.get(Field::Gc), 0.1);
     assert_eq!(s.get(Field::FuelType), 6.0);
     // wd / aspect read as the input until invertWindAspect runs
     assert_eq!(s.get(Field::Wd), 90.0);

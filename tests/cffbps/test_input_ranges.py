@@ -134,7 +134,7 @@ def test_validated_common_inputs_keep_the_existing_record_interface():
     from cffdrs.cffbps.common.inputs import VerifiedInputs, verify_inputs
 
     result = verify_inputs(
-        **_BASE, pc=50, pdf=35, gfl=0.35, gcf=80, d0=None, dj=None,
+        **_BASE, pc=50, pdf=35, gfl=0.35, gc=80, d0=None, dj=None,
         out_request=None, convert_fuel_type_codes=False,
     )
     assert isinstance(result, VerifiedInputs)

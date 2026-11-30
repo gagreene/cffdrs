@@ -13,7 +13,7 @@ _spec.loader.exec_module(compare)
 # ---- missing fuel tests ----
 
 def test_every_missing_fuel_scenario_has_a_masked_or_invalid_fuel():
-    seen = {'scalar': 0, 'array': 0, 'mixed': 0}
+    seen = {'scalar': 0, 'array': 0, 'mixed': 0, 'scalar-fuel': 0}
     for label, kw in compare.scenarios():
         if 'missing=fuel' not in label:
             continue

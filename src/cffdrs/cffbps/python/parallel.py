@@ -68,10 +68,11 @@ def _process_block(block: tuple, position: tuple) -> tuple:
 
     # Initialize FBP class with parameters
     fbp = FBP()
-    fbp.initialize(*block)
-
-    # Process the block and return results
-    result = fbp.runFBP()
+    with warnings.catch_warnings():
+        # Scientific warnings were counted over the intact grid in the parent.
+        warnings.simplefilter('ignore', inputs.WheatInputWarning)
+        fbp.initialize(**block)
+        result = fbp.runFBP()
 
     return result, (row, col)
 
@@ -85,23 +86,24 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
                          aspect: float | int | np.ndarray,
                          ws: float | int | np.ndarray,
                          wd: float | int | np.ndarray,
-                         ffmc: float | int | np.ndarray,
-                         bui: float | int | np.ndarray,
+                         ffmc: float | int | np.ndarray | None = None,
+                         bui: float | int | np.ndarray | None = None,
                          pc: float | int | np.ndarray | None = 50,
                          pdf: float | int | np.ndarray | None = 35,
-                         gfl: float | int | np.ndarray | None = 0.35,
-                         gcf: float | int | np.ndarray | None = 80,
+                         gfl: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
+                         gc: float | int | np.ndarray | inputs._Omission | None = inputs.OMITTED,
                          d0: int | None = None,
                          dj: int | None = None,
                          out_request: list[str] | None = None,
                          convert_fuel_type_codes: bool | None = False,
                          num_processors: int = 2,
                          block_size: int | None = None, *,
-                         out_of_range: str = 'error') -> list:
+                         out_of_range: str = 'error', temp=None, rh=None, cheney_mf_override=None,
+                         gcf=inputs.OMITTED) -> list:
     """
     Function breaks input arrays into blocks and processes each block with a different worker/processor.
     Uses the runFBP function in the FBP class.
-    :param fuel_type: CFFBPS fuel type (numeric code: 1-20)
+    :param fuel_type: CFFBPS fuel type (numeric codes 1-20 and 30-32)
         Model 1: C-1 fuel type ROS model
         Model 2: C-2 fuel type ROS model
         Model 3: C-3 fuel type ROS model
@@ -122,6 +124,7 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
         Model 18: S-3 fuel type ROS model
         Model 19: Non-fuel (NF)
         Model 20: Water (WA)
+        Models 30-32: Cheney grass models also used for wheat
     :param wx_date: Date of weather observation (used for fmc calculation) (YYYYMMDD)
     :param lat: Latitude of area being modelled (Decimal Degrees, floating point)
     :param long: Longitude of area being modelled (Decimal Degrees, floating point)
@@ -135,7 +138,7 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     :param pc: Percent conifer (%, value from 0-100)
     :param pdf: Percent dead fir (%, value from 0-100)
     :param gfl: Grass fuel load (kg/m^2)
-    :param gcf: Grass curing factor (%, value from 0-100)
+    :param gc: Grass curing factor (%, value from 0-100)
     :param d0: Julian date of minimum foliar moisture content (if None, will be calculated based on latitude)
     :param dj: Julian date of the day being modelled (if None, will be calculated from wx_date)
     :param out_request: Tuple or list of CFFBPS output variables
@@ -199,22 +202,25 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     :param convert_fuel_type_codes: Convert from CFS cffdrs R fuel type grid codes
         to the grid codes used in this module
     :param num_processors: Number of cores for multiprocessing
-    :param block_size: Size of blocks (# raster cells) for multiprocessing.
+    :param block_size: Positive tile width and height in raster cells.
         If block_size is None, an optimal block size will be estimated automatically.
     :param out_of_range: Reject invalid input or apply explicit clipping with diagnostics.
-    :return: Concatenated output array from all workers
+    :return: A list of full rasters in the requested field order
     """
+    gc = inputs.resolve_gc(gc, gcf)
     # Apply the same default output request runFBP uses; the output-array sizing
     # below iterates out_request, so a None here would otherwise raise TypeError.
     if out_request is None:
         out_request = ['hros', 'hfi', 'fire_type']
 
     # Add input parameters to list
-    input_list = [fuel_type, wx_date, lat, long, elevation, slope, aspect,
-                  ws, wd, ffmc, bui, pc, pdf, gfl, gcf, d0, dj, out_request,
-                  convert_fuel_type_codes]
+    arguments = dict(fuel_type=fuel_type, wx_date=wx_date, lat=lat, long=long,
+                     elevation=elevation, slope=slope, aspect=aspect, ws=ws, wd=wd,
+                     ffmc=ffmc, bui=bui, pc=pc, pdf=pdf, gfl=gfl, gc=gc, d0=d0, dj=dj,
+                     out_request=out_request, convert_fuel_type_codes=convert_fuel_type_codes,
+                     temp=temp, rh=rh, cheney_mf_override=cheney_mf_override)
 
-    shapes = {value.shape for value in input_list if isinstance(value, np.ndarray)}
+    shapes = {value.shape for value in arguments.values() if isinstance(value, np.ndarray)}
     if not shapes:
         raise ValueError('Unable to use the multiprocessing function. There are no arrays in the inputs')
     if len(shapes) > 1:
@@ -225,11 +231,20 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     inputs.validate_wx_date(wx_date)
     fuel, _ = inputs.prepare_fuel_type(fuel_type, convert_fuel_type_codes)
     fuel_mask = inputs.fuel_mask_of(fuel)
+    if inputs.wheat_selection(fuel).any():
+        prepared = inputs.prepare_inputs(**arguments, out_of_range=out_of_range)
+        inputs.warn_wheat_inputs(fuel, prepared.raw, shape)
+        # A validated wheat-only request can have blocks containing only barriers.
+        for name in ('ffmc', 'bui'):
+            if arguments[name] is None:
+                arguments[name] = np.nan
     clips = []
-    for index, field in enumerate(inputs.MODEL_INPUTS, start=2):
+    for field in inputs.MODEL_INPUTS:
         if field == 'elevation':
             continue
-        supplied = inputs.coerce_input(field, input_list[index], default=inputs.NORMALISED_INPUTS.get(field))
+        default = inputs.NORMALISED_INPUTS.get(field)
+        value = default if arguments[field] is inputs.OMITTED else arguments[field]
+        supplied = inputs.coerce_input(field, value, default=default)
         corrected, clip = validate_input_range(
             field, supplied, shape=shape, fuel_mask=fuel_mask, out_of_range=range_policy,
         )
@@ -237,21 +252,22 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
             clips.append(clip)
         if corrected is supplied:
             continue
-        if isinstance(input_list[index], np.ndarray) or corrected.size != 1:
-            input_list[index] = corrected
+        if isinstance(arguments[field], np.ndarray) or corrected.size != 1:
+            arguments[field] = corrected
         else:
-            input_list[index] = np.nan if np.ma.is_masked(corrected) else corrected.item()
+            arguments[field] = np.nan if np.ma.is_masked(corrected) else corrected.item()
     inputs.warn_input_range_clips(tuple(clips))
 
     # An override can be the only raster. Give each worker a model raster
     # as a broadcast view so it retains the override's per-cell shape.
-    if not any(isinstance(value, np.ndarray) for value in input_list[:2 + len(inputs.MODEL_INPUTS)]):
-        input_list[0] = np.broadcast_to(fuel_type, shape)
+    if not any(isinstance(arguments[field], np.ndarray)
+               for field in ('fuel_type', *inputs.MODEL_INPUTS, *inputs.WHEAT_WEATHER)):
+        arguments['fuel_type'] = np.broadcast_to(fuel_type, shape)
 
     # Split the corrected arrays. Workers see only valid, masked or missing inputs.
-    array_indices = [i for i, value in enumerate(input_list) if isinstance(value, np.ndarray)]
-    nonarray_indices = [i for i in range(len(input_list)) if i not in array_indices]
-    array_list = [input_list[i] for i in array_indices]
+    array_fields = [name for name, value in arguments.items() if isinstance(value, np.ndarray)]
+    scalar_inputs = {name: value for name, value in arguments.items() if name not in array_fields}
+    array_list = [arguments[name] for name in array_fields]
 
     # Verify num_processors is greater than 1
     if num_processors < 2:
@@ -266,6 +282,8 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     if block_size is None:
         block_size = _estimate_optimal_block_size(array_shape=array_list[0].shape,
                                                   num_processors=num_processors)
+    elif block_size <= 0:
+        raise ValueError('block_size must be positive')
 
     # Split input arrays into blocks and track their positions
     array_blocks = []
@@ -283,23 +301,14 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
 
     for idx in range(num_blocks):
         block_set = [array_blocks[i][idx] for i in range(len(array_blocks))]
-        row = [None] * len(input_list)
-
-        # Assign blocks to the correct indices
-        for i, block in zip(array_indices, block_set, strict=False):
-            row[i] = block
-
-        # Assign non-array inputs
-        for i in nonarray_indices:
-            row[i] = input_list[i]
-
+        row = scalar_inputs | dict(zip(array_fields, block_set, strict=True))
         input_blocks.append((row, block_positions[idx]))  # Attach the position to each block
 
     del array_list
 
     output_arrays = []
     for _ in out_request:
-        output_arrays.append(np.zeros(input_list[array_indices[0]].shape, dtype=np.float64))
+        output_arrays.append(np.zeros(shape, dtype=np.float64))
 
     # Initialize a multiprocessing pool
     with Pool(num_processors) as pool:
@@ -311,13 +320,9 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
             pool.close()  # Stop accepting new tasks
             pool.join()  # Wait for all tasks to finish
 
-    # Place the processed blocks back into the output array
+    # Use each input block's footprint so scalar-derived results fill every cell.
     for result, (i, j) in results:
-        for idx, _ in enumerate(out_request):
-            result_shape = result[idx].shape
-            slice_i_end = i + result_shape[1]
-            slice_j_end = j + result_shape[2]
-
-            output_arrays[idx][:, i:slice_i_end, j:slice_j_end] = result[idx]
+        for output, values in zip(output_arrays, result, strict=True):
+            output[:, i:i + block_size, j:j + block_size] = values
 
     return output_arrays

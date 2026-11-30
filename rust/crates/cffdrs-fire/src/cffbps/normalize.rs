@@ -1,7 +1,8 @@
 //! Input normalization — `inputs._verify_inputs` plus `invert_wind_aspect`.
 
-use super::fbp::FbpInput;
+use super::fbp::FbpInputWithOptions;
 use super::field::Field;
+use super::fuel::FuelType;
 
 /// The clamped / defaulted scalar inputs the rest of the chain reads.
 #[derive(Clone, Copy)]
@@ -15,7 +16,7 @@ pub(crate) struct Normalized {
     pub pc: f64,
     pub pdf: f64,
     pub gfl: f64,
-    pub gcf: f64,
+    pub gc: f64,
 }
 
 /// A flat aspect removes grade, while a missing slope stays missing.
@@ -24,6 +25,23 @@ pub(crate) fn effective_slope(slope: f64, aspect: f64) -> f64 {
         0.0
     } else {
         slope
+    }
+}
+
+pub(crate) fn grass_input(field: Field, value: Option<f64>, fuel: FuelType) -> f64 {
+    if fuel.is_wheat() {
+        match field {
+            Field::Gfl => {
+                super::wheat::consumption(fuel, value.map(|v| if v < 0.0 { 0.0 } else { v }))
+            }
+            Field::Gc => value.unwrap_or(100.0),
+            _ => unreachable!("grass input field"),
+        }
+    } else {
+        normalize_input(
+            field,
+            value.unwrap_or(if field == Field::Gfl { 0.35 } else { 80.0 }),
+        )
     }
 }
 
@@ -40,7 +58,7 @@ pub(crate) fn invert_wind_aspect(wd: f64, aspect: f64) -> (f64, f64) {
 }
 
 /// `inputs._verify_inputs` normalization.
-pub(crate) fn normalize(input: &FbpInput) -> Normalized {
+pub(crate) fn normalize(input: &FbpInputWithOptions) -> Normalized {
     // `where(x < 0, 0, x)` / `clip(x, 0, None)` semantics: negatives clamp
     // to 0 but NaN PASSES THROUGH (NaN < 0 is false) — nodata weather must
     // surface as NaN behaviour, not as calm wind. f64::max would launder
@@ -55,18 +73,16 @@ pub(crate) fn normalize(input: &FbpInput) -> Normalized {
     let wd = input.wd;
     let ffmc = clamp0(input.ffmc);
     let bui = clamp0(input.bui);
-    // pc/pdf/gfl/gcf: the Python _coerce defaults (50/35/0.35/80) apply ONLY
+    // pc/pdf/gfl/gc: the Python _coerce defaults (50/35/0.35/80) apply ONLY
     // to NaN SCALARS (a wholly-missing input); per-cell NaN in the grid pass
     // stays masked and surfaces as NaN behaviour. This core is the grid
     // pass, so NaN propagates; callers with scalar inputs apply the scalar
     // defaults before broadcasting.
     let pc = clamp0(input.pc);
     let pdf = clamp0(input.pdf);
-    let gfl = clamp0(input.gfl);
-    let mut gcf = input.gcf;
-    if gcf == 0.0 {
-        gcf = 0.1;
-    }
+    let fuel = FuelType::from_code(input.fuel_type);
+    let gfl = grass_input(Field::Gfl, input.gfl, fuel);
+    let gc = grass_input(Field::Gc, input.gc, fuel);
     Normalized {
         slope,
         aspect,
@@ -77,7 +93,7 @@ pub(crate) fn normalize(input: &FbpInput) -> Normalized {
         pc,
         pdf,
         gfl,
-        gcf,
+        gc,
     }
 }
 
@@ -103,7 +119,7 @@ pub(crate) fn normalize_input(field: Field, value: f64) -> f64 {
                 value
             }
         }
-        Field::Gcf => {
+        Field::Gc => {
             if value == 0.0 {
                 0.1
             } else {
@@ -117,7 +133,7 @@ pub(crate) fn normalize_input(field: Field, value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fbp::FbpInput;
+    use super::super::fbp::FbpInputWithOptions;
     use super::super::field::Field;
     use super::{invert_wind_aspect, normalize, normalize_input};
 
@@ -156,10 +172,10 @@ mod tests {
         ];
         let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
         for v in values {
-            let mut input = FbpInput::new(2, 20_230_615);
+            let mut input = FbpInputWithOptions::new(2, 20_230_615);
             (input.slope_pct, input.aspect_deg, input.ws, input.wd) = (v, v, v, v);
             (input.ffmc, input.bui, input.pc, input.pdf) = (v, v, v, v);
-            (input.gfl, input.gcf, input.long, input.lat) = (v, v, v, v);
+            (input.gfl, input.gc, input.long, input.lat) = (Some(v), Some(v), v, v);
             let n = normalize(&input);
             for (f, want) in [
                 (Field::Slope, n.slope),
@@ -171,7 +187,7 @@ mod tests {
                 (Field::Pc, n.pc),
                 (Field::Pdf, n.pdf),
                 (Field::Gfl, n.gfl),
-                (Field::Gcf, n.gcf),
+                (Field::Gc, n.gc),
                 (Field::Long, input.long.abs()),
                 (Field::Lat, input.lat),
             ] {

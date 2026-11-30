@@ -11,6 +11,8 @@ from typing import NamedTuple
 import numpy as np
 from numpy import ma as mask
 
+from ...common.inputs import OMITTED, _Omission, resolve_gc
+
 MaskedArray = mask.MaskedArray
 
 
@@ -62,7 +64,7 @@ class ISIRSIBEResult(NamedTuple):
 def calc_isi_rsi_be(*,
                     fuel_type: MaskedArray,
                     ros_params: Mapping[int, tuple],
-                    gcf: MaskedArray,
+                    gc: MaskedArray | _Omission = OMITTED,
                     isz: MaskedArray,
                     sf: MaskedArray,
                     pc: MaskedArray,
@@ -73,13 +75,18 @@ def calc_isi_rsi_be(*,
                     aspect: MaskedArray,
                     ws: MaskedArray,
                     ref_array: MaskedArray,
-                    slope: MaskedArray | None = None) -> ISIRSIBEResult:
+                    slope: MaskedArray | None = None,
+                    gcf: MaskedArray | _Omission = OMITTED) -> ISIRSIBEResult:
     """Compute slope-/wind-adjusted ISI, rate of spread (RSI), and BUI effect (BE).
 
     Allocates the per-cell fuel-type coefficient arrays (a, b, c, q, bui0, be_max)
     from ``ref_array`` (the zero-filled masked template), then derives RSZ/RSF/ISF,
     the wind-adjusted ISI (via :func:`calc_slope_wind_isi`), RSI/BRSI, and BE.
     """
+    curing: MaskedArray = resolve_gc(gc, gcf, required=True)
+    if fuel_type.ndim == 0 and mask.is_masked(fuel_type):
+        # Masked scalar comparisons return the untyped masked singleton.
+        fuel_type = fuel_type.reshape(1)
     with np.errstate(divide='ignore', invalid='ignore'):
         # Generate mixed-wood and grass masks
         m12_mask = (fuel_type == 10) | (fuel_type == 11)
@@ -100,6 +107,9 @@ def calc_isi_rsi_be(*,
         for ftype in mask.unique(fuel_type[~fuel_type.mask]):
             a_val, b_val, c_val, q_val, bui0_val, be_max_val = ros_params.get(ftype, (0, 0, 0, 0, 1, 1))
             ft_mask = (fuel_type == ftype)
+            if ft_mask.size == 1:
+                # A scalar boolean selects the entire coefficient raster or no cells.
+                ft_mask = ft_mask.reshape(())
             a[ft_mask] = a_val
             b[ft_mask] = b_val
             c[ft_mask] = c_val
@@ -109,9 +119,9 @@ def calc_isi_rsi_be(*,
 
         # Handle O1a/b (ftype 14 and 15) curing factor logic
         cf = mask.where(
-            gcf < 58.8,
-            0.005 * (np.exp(0.061 * gcf) - 1),
-            0.176 + 0.02 * (gcf - 58.8)
+            curing < 58.8,
+            0.005 * (np.exp(0.061 * curing) - 1),
+            0.176 + 0.02 * (curing - 58.8)
         )
 
         # Compute RSZ

@@ -14,6 +14,7 @@ pub fn load_snapshot(file_name: &str) -> serde_json::Value {
 // One field per CSV column, so the length tracks the fixture schema. Not every
 // test binary that includes this module reads the CSV.
 #[allow(clippy::too_many_lines, dead_code)]
+#[allow(deprecated)]
 pub fn parse_inputs() -> HashMap<i64, FbpInput> {
     let text = std::fs::read_to_string(repo_path(
         "tests/cffbps/data/Inputs_for_Test_Cases_Wotton2009.csv",
@@ -42,7 +43,7 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
         c_pc,
         c_pdf,
         c_gfl,
-        c_gcf,
+        c_gc,
         c_id,
     ) = (
         col("fuel_type"),
@@ -82,8 +83,6 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
         out.insert(
             id,
             FbpInput {
-                fuel_type: f[c_ft].trim().parse().expect("fuel_type"),
-                wx_date: f[c_date].trim().parse().expect("wx_date"),
                 lat: num(&f, c_lat, f64::NAN),
                 long: num(&f, c_long, f64::NAN),
                 elevation: num(&f, c_elev, f64::NAN),
@@ -97,7 +96,7 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
                 pc: num(&f, c_pc, 50.0),
                 pdf: num(&f, c_pdf, 35.0),
                 gfl: num(&f, c_gfl, 0.35),
-                gcf: num(&f, c_gcf, 80.0),
+                gcf: num(&f, c_gc, 80.0),
                 percentile_growth: 50.0,
                 d0_override: {
                     let v = f[c_d0].trim();
@@ -117,6 +116,10 @@ pub fn parse_inputs() -> HashMap<i64, FbpInput> {
                 },
                 fmc_override: None,
                 hros_override: None,
+                ..FbpInput::new(
+                    f[c_ft].trim().parse().expect("fuel_type"),
+                    f[c_date].trim().parse().expect("wx_date"),
+                )
             },
         );
     }

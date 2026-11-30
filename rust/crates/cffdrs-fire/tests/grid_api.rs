@@ -205,10 +205,9 @@ fn big_fields(b: &Big, threads: usize, non_modeled: NonModeled) -> GridFields {
 }
 
 /// The scalar input of cell `i`; `dj` is the already-resolved override.
+#[allow(deprecated)]
 fn cell(inp: &GridInput<'_>, i: usize, dj: Option<f64>) -> FbpInput {
     FbpInput {
-        fuel_type: inp.fuel_type[i],
-        wx_date: inp.wx_date,
         lat: at(inp.lat, i),
         long: at(inp.long, i),
         elevation: at(inp.elevation, i),
@@ -227,6 +226,7 @@ fn cell(inp: &GridInput<'_>, i: usize, dj: Option<f64>) -> FbpInput {
         dj_override: dj,
         fmc_override: inp.fmc.map(|p| at(p, i)),
         hros_override: None,
+        ..FbpInput::new(inp.fuel_type[i], inp.wx_date)
     }
 }
 
@@ -524,8 +524,11 @@ fn input_only_and_internal_fields_are_readable() {
     inp.d0 = Some((&d0).into());
     inp.dj = Some(PerCell::Const(170.6));
     inp.fmc = Some(PerCell::Const(101.5));
-    let extra: Vec<Field> = Field::ALL.into_iter().filter(|f| !f.is_output()).collect();
-    assert_eq!(extra.len(), 22);
+    let extra: Vec<Field> = Field::ALL_WITH_WEATHER
+        .into_iter()
+        .filter(|f| !f.is_output())
+        .collect();
+    assert_eq!(extra.len(), 25);
     let g = run_grid_fields(&inp, &extra, 1, NonModeled::PythonCompat).expect("valid");
     for i in 0..N {
         let mut s = CellState::from_input(&cell(&inp, i, Some(170.0)));

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import prod
 from typing import Literal
+from warnings import warn
 
 import numpy as np
 from numpy import ma
@@ -20,7 +21,7 @@ _RANGE_RULES = {
     'aspect': (0.0, 360.0, 5e-5),
     'bui': (0.0, None, 1e-6),
     'ffmc': (0.0, 101.0, 1e-5),
-    'gcf': (0.0, 100.0, 1e-5),
+    'gc': (0.0, 100.0, 1e-5),
     'gfl': (0.0, None, 1e-6),
     'lat': (-90.0, 90.0, 5e-5),
     'long': (-180.0, 180.0, 5e-5),
@@ -131,6 +132,13 @@ def _sample_cells(shape: tuple[int, ...], mask: np.ndarray | None) -> tuple[Cell
     return tuple(tuple(int(i) for i in np.unravel_index(position, shape)) for position in positions)
 
 
+def canonical_input_name(name: str) -> str:
+    if name == 'gcf':
+        warn_gcf(stacklevel=4)
+        return 'gc'
+    return name
+
+
 def parse_range_policy(value: str) -> RangePolicy:
     """Parse the policy used by FBP initialization and input updates."""
     if value == 'error':
@@ -150,6 +158,7 @@ def validate_input_range(
     arrive as a one-element array broadcast to the model shape. Cells hidden by the
     fuel mask stay in the returned input so fuel updates can validate them when exposed.
     """
+    name = canonical_input_name(name)
     rule = _RANGE_RULES.get(name)
     if rule is None:
         return value, None
@@ -219,3 +228,8 @@ def validate_input_range(
     adjusted = value.copy()
     adjusted.data[outside] = np.clip(candidates, lower, upper)
     return adjusted, diagnostic
+
+
+def warn_gcf(*, stacklevel=3) -> None:
+    warn('gcf is deprecated and will be removed in the next release. Use gc instead.',
+         DeprecationWarning, stacklevel=stacklevel)
