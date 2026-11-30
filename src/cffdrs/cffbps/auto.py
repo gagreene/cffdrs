@@ -7,6 +7,7 @@ Python. Rust float results agree with Python to rtol 1e-9, and integer results
 agree exactly, including the documented conditional missing-value exports.
 """
 import importlib
+from inspect import signature
 from typing import Any
 
 from cffdrs._backend import configured_engine, get_engine, native_fbp_extension, wrap_backend_function
@@ -49,6 +50,11 @@ def fbpMultiprocessArray(*args, **kwargs):
             "Use Rust FBP.initialize(threads=...) for grids or "
             "cffdrs.cffbps.python.fbpMultiprocessArray for Python workers"
         )
+    if 'gcf' in kwargs:
+        bound = signature(_python_multiprocess).bind(*args, **kwargs)
+        arguments = bound.arguments
+        arguments['gc'] = resolve_gc(arguments.get('gc', OMITTED), arguments.pop('gcf'))
+        return _python_multiprocess(*bound.args, **bound.kwargs)
     return _python_multiprocess(*args, **kwargs)
 
 

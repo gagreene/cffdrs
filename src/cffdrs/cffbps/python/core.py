@@ -269,10 +269,17 @@ class FBP:
                 old = 'gcf' + suffix
                 if old in self._raw:
                     self._raw['gc' + suffix] = self._raw.pop(old)
+        if '_wheat_cells' not in state and state.get('initialized', False):
+            # Earlier snapshots kept these optional inputs only as effective values.
+            for name in ('pc', 'pdf', 'gfl', 'gc'):
+                if name not in self._raw:
+                    self._raw[name] = getattr(self, name)
         if '_fuel_snapshot' not in state:
             self._fuel_snapshot = None if self.fuel_type is None else self.fuel_type.copy()
         if '_hidden_fuel_codes' not in state:
             self._hidden_fuel_codes = None
+        if '_range_policy' not in state:
+            self._range_policy = 'error'
         self._running_fbp = False
 
     def _bind_templates(self) -> None:

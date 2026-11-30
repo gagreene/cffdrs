@@ -644,9 +644,10 @@ class FBP:
         if not state.get('initialized', False):
             return
         self._running_fbp = False
-        if '_fuel_snapshot' in state:
+        if '_fuel_snapshot' not in state:
+            self._fuel_snapshot = self.fuel_type.copy()
+        if '_wheat_mask' in state:
             return
-        self._fuel_snapshot = self.fuel_type.copy()
         self._wheat_mask = None
         self._has_used_wheat = False
         self._wheat_warned = set()

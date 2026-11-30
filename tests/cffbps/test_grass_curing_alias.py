@@ -9,6 +9,7 @@ from test_cupy_consumption import cupy_core as cupy_core
 
 from cffdrs import _rust
 from cffdrs.cffbps import FBP as AutoFBP
+from cffdrs.cffbps import fbpMultiprocessArray as auto_multiprocess
 from cffdrs.cffbps.common import inputs
 from cffdrs.cffbps.common.input_ranges import InputRangeError, validate_input_range
 from cffdrs.cffbps.python import FBP as PythonFBP
@@ -78,13 +79,16 @@ def test_native_grid_accepts_both_curing_names():
         _rust.FbpGrid(**arguments, gc=None, gcf=60.)
 
 
-def test_multiprocessing_and_wheat_equations_accept_deprecated_curing():
+@pytest.mark.parametrize('run', [fbpMultiprocessArray, auto_multiprocess], ids=['python', 'auto'])
+def test_multiprocessing_and_wheat_equations_accept_deprecated_curing(run, monkeypatch):
+    monkeypatch.setattr('cffdrs.cffbps.auto.configured_engine', lambda: None)
     options = dict(fuel_type=np.array([[[14, 30]]]), gfl=.4, cheney_mf_override=8.,
                    out_request=['hros', 'hfi'], num_processors=2, block_size=1, **_SITE)
-    expected = fbpMultiprocessArray(**options, gc=60.)
+    expected = run(**options, gc=60.)
     with pytest.warns(DeprecationWarning, match=_WARNING) as warnings:
-        legacy = fbpMultiprocessArray(**options, gcf=60.)
+        legacy = run(**options, gcf=60.)
     assert len(warnings) == 1
+    assert warnings[0].filename == __file__
     np.testing.assert_allclose(legacy, expected)
     with pytest.warns(DeprecationWarning, match=_WARNING):
         actual = wheat.spread_rates(31, 20., 8., gcf=60.)
@@ -171,3 +175,38 @@ def test_cupy_restores_pre_wheat_curing_state(cupy_core, already_run):
         reference.initialize(fuel_type=30, gc=70., gfl=.4, cheney_mf_override=8.,
                              out_request=fields, **(_SITE | bearings))
         np.testing.assert_allclose(restored.runFBP(), reference.runFBP())
+
+
+def test_cupy_restores_early_wheat_state_without_fuel_snapshot(cupy_core):
+    model = _build('cupy', cupy_core, gc=55.)
+    with np.errstate(all='ignore'):
+        expected = model.runFBP()
+        state = model.__dict__
+        state['gcf'] = state.pop('gc')
+        state['_grass_sources']['gcf'] = state['_grass_sources'].pop('gc')
+        state['_use_raw_bearings'] = state.pop('_has_used_wheat')
+        del state['_fuel_snapshot']
+        del state['_running_fbp']
+        restored = pickle.loads(pickle.dumps(model))
+        np.testing.assert_allclose(restored.runFBP(), expected)
+
+
+def test_python_restores_optional_inputs_absent_from_old_raw_state():
+    model = PythonFBP()
+    legacy = dict(fuel_type=np.array([14, 2]), pc=63., pdf=27., gfl=.4, gc=np.array([55., 79.]), **_SITE)
+    model.initialize(**legacy)
+    expected = model.runFBP()
+    state = model.__dict__
+    state['_gcf'] = state.pop('_gc')
+    for name in ('pc', 'pdf', 'gfl', 'gc'):
+        del state['_raw'][name]
+    for name in ('_wheat_cells', '_wheat_warned', '_fuel_snapshot', '_range_policy'):
+        del state[name]
+    restored = pickle.loads(pickle.dumps(model))
+    np.testing.assert_allclose(restored.runFBP(), expected)
+    wheat_inputs = dict(fuel_type=np.array([30, 2]), cheney_mf_override=8.)
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        restored.setParams({**wheat_inputs, 'gcf': 60.})
+    reference = PythonFBP()
+    reference.initialize(**(legacy | wheat_inputs | {'gc': 60.}))
+    np.testing.assert_allclose(restored.runFBP(), reference.runFBP())
