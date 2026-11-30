@@ -878,7 +878,7 @@ class FBP:
             shape = cells.shape
             load, curing, _ = self._wheat_load_curing()
             fuel = np.broadcast_to(self._fuel_snapshot.data, shape)[cells]
-            speed = self.wsv[cells]
+            speed = np.broadcast_to(mask.asarray(self.wsv, dtype=float).filled(np.nan), shape)[cells]
             moisture = np.broadcast_to(self._wheat_moisture().filled(np.nan), shape)[cells]
             curing = np.broadcast_to(mask.asarray(curing, dtype=float).filled(np.nan), shape)[cells]
             head, back = wheat.spread_rates(fuel, speed, moisture, curing)
