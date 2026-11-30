@@ -1,7 +1,139 @@
 """Parity regressions for the final stateful and scalar export review findings."""
+import pickle
+
 import numpy as np
 import pytest
 from test_rust_backend import ALL, equal, make
+
+from cffdrs.cffbps.common import inputs
+from cffdrs.cffbps.common.input_ranges import InputRangeError
+
+
+# ---- raster fuel tests ----
+@pytest.mark.parametrize('fuel', [*range(1, 21), 0, 99, 30, 31, 32])
+def test_scalar_fuel_raster_matches_explicit_fuel_grid(fuel):
+    ffmc = np.ma.array([[88., 89., 90.], [91., 92., 93.]], mask=[[False, True, False], [False, False, False]])
+    options = dict(ffmc=ffmc, percentile_growth=75., cheney_mf_override=8., gfl=.45)
+    reference = make('python', fuel_type=np.full(ffmc.shape, fuel), **options).runFBP()
+    python = make('python', fuel_type=fuel, **options).runFBP()
+    rust = make('rust', fuel_type=fuel, **options).runFBP()
+    for name, expected, actual, native in zip(ALL, reference, python, rust, strict=True):
+        full = np.broadcast_to(expected, ffmc.shape)
+        np.testing.assert_allclose(np.broadcast_to(actual, ffmc.shape), full, equal_nan=True, err_msg=name)
+        np.testing.assert_allclose(native, full, rtol=1e-9, atol=1e-12, equal_nan=True, err_msg=name)
+    for name in ('a', 'cbh', 'cfl', 'hros', 'hfi'):
+        assert python[ALL.index(name)].shape == ffmc.shape, name
+
+
+def test_staged_c6_canopy_accepts_scalar_fuel_replacement():
+    ffmc = np.array([[88., 89.], [90., 91.]])
+    model = make('python', fuel_type=np.full(ffmc.shape, 2), ffmc=ffmc)
+    model.getCBH_CFL()
+    model.setParams({'fuel_type': 'C6'})
+    model.getCBH_CFL(ftype=6, cbh=4., cfl=.9)
+    cbh, cfl = model.getParams(['cbh', 'cfl'])
+    np.testing.assert_array_equal(cbh, np.full(ffmc.shape, 4.))
+    np.testing.assert_array_equal(cfl, np.full(ffmc.shape, .9))
+
+
+@pytest.mark.parametrize('ftype', [None, 2], ids=['all-fuels', 'one-fuel'])
+def test_staged_canopy_lookup_preserves_existing_masks_with_scalar_fuel(ftype):
+    ffmc = np.full((2, 3), 90.)
+    canopy_mask = [[True, False, False], [False, True, False]]
+    models = [make('python', fuel_type=fuel, ffmc=ffmc) for fuel in (2, np.full(ffmc.shape, 2))]
+    for model in models:
+        model.setParams({'cbh': np.ma.array(np.full(ffmc.shape, 4.), mask=canopy_mask),
+                         'cfl': np.ma.array(np.full(ffmc.shape, .9), mask=canopy_mask)})
+        model.getCBH_CFL(ftype=ftype)
+    actual, expected = (model.getParams(['cbh', 'cfl']) for model in models)
+    for result, reference in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(np.isnan(reference), canopy_mask)
+        np.testing.assert_array_equal(result, reference)
+
+
+@pytest.mark.parametrize('ffmc', [90., np.full((2, 3), 90.)], ids=['scalar-weather', 'raster-weather'])
+def test_staged_c6_canopy_override_skips_masked_scalar_fuel(ffmc):
+    model = make('python', fuel_type=99, ffmc=ffmc)
+    before = model.getParams(['cbh', 'cfl'])
+    model.getCBH_CFL(ftype=6, cbh=4., cfl=.9)
+    for actual, expected in zip(model.getParams(['cbh', 'cfl']), before, strict=True):
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize('fuel', [np.array(99), np.ma.array(6, mask=True)], ids=['invalid-code', 'masked-cell'])
+def test_zero_dimensional_masked_fuel_matches_a_one_cell_mask(fuel):
+    result = make('python', fuel_type=fuel).runFBP()
+    reference = make('python', fuel_type=np.array([0])).runFBP()
+    for name, actual, expected in zip(ALL, result, reference, strict=True):
+        np.testing.assert_allclose(np.ravel(actual), np.ravel(expected), equal_nan=True, err_msg=name)
+
+
+@pytest.mark.parametrize('backend', ['python', 'rust'])
+@pytest.mark.parametrize('fuel', [6, 30, 99])
+def test_single_fuel_update_with_extra_singleton_axes_keeps_grid_shape(backend, fuel):
+    ffmc = np.array([[88., 89., 90.], [91., 92., 93.]])
+    options = dict(ffmc=ffmc, gfl=.45, cheney_mf_override=8.)
+    model = make(backend, fuel_type=2, **options)
+    model.runFBP()
+    model.setParams({'fuel_type': np.full((1, 1, 1), fuel)})
+    result = model.runFBP()
+    reference = make(backend, fuel_type=np.full(ffmc.shape, fuel), **options).runFBP()
+    assert result[ALL.index('hros')].shape == ffmc.shape
+    for name, actual, expected in zip(ALL, result, reference, strict=True):
+        np.testing.assert_allclose(np.broadcast_to(actual, ffmc.shape), np.broadcast_to(expected, ffmc.shape),
+                                   equal_nan=True, err_msg=name)
+
+
+@pytest.mark.parametrize('fuel', [6, 99])
+def test_saved_singleton_fuel_update_recovers_original_grid_shape(monkeypatch, fuel):
+    ffmc = np.full((2, 3), 90.)
+    model = make('python', fuel_type=2, ffmc=ffmc)
+    # Earlier releases retained every axis on an accepted one-cell replacement.
+    with monkeypatch.context() as patch:
+        patch.setattr(inputs, 'normalize_fuel_shape', lambda codes, shape: codes)
+        model.setParams({'fuel_type': np.full((1, 1, 1), fuel)})
+    model.runFBP()
+    model.calibration_data = np.arange(6).reshape(1, 2, 3)
+    restored = pickle.loads(pickle.dumps(model))
+    np.testing.assert_array_equal(restored.calibration_data, model.calibration_data)
+    assert restored.ffmc.shape == ffmc.shape
+    assert restored.hros.shape == ffmc.shape
+    restored.calcROS()
+    assert restored.bros.shape == ffmc.shape
+    reference = make('python', fuel_type=np.full(ffmc.shape, fuel), ffmc=ffmc)
+    for name, actual, expected in zip(ALL, restored.runFBP(), reference.runFBP(), strict=True):
+        np.testing.assert_allclose(np.broadcast_to(actual, ffmc.shape), np.broadcast_to(expected, ffmc.shape),
+                                   equal_nan=True, err_msg=name)
+
+
+@pytest.mark.filterwarnings('ignore:Setting the shape on a NumPy array has been deprecated:DeprecationWarning')
+def test_in_place_singleton_fuel_shape_edit_keeps_the_live_array_in_sync():
+    ffmc = np.full((2, 3), 90.)
+    model = make('python', fuel_type=2, ffmc=ffmc)
+    fuel = model.fuel_type
+    fuel.shape = (1, 1, 1)
+    fuel[...] = 6
+    model.runFBP()
+    assert np.shares_memory(model.fuel_type, fuel)
+    assert model.hros.shape == ffmc.shape
+    assert model.fuel_type.shape == (1,)
+
+
+@pytest.mark.filterwarnings('ignore:Setting the shape on a NumPy array has been deprecated:DeprecationWarning')
+def test_rejected_live_fuel_unmask_preserves_the_cell_under_the_mask():
+    model = make('python', fuel_type=6, ffmc=np.full((2, 3), 90.))
+    live = model.fuel_type
+    live.mask = True
+    model.calcSF()
+    model.setParams({'ws': -2.})
+    live.shape = ()
+    live.mask = False
+    with pytest.raises(InputRangeError):
+        model.calcSF()
+    assert np.shares_memory(model.fuel_type, live)
+    assert model.fuel_type.shape == (1,)
+    assert model.fuel_type.mask.item()
+    assert model.fuel_type.data.item() == 6
 
 
 # ---- scalar tests ----

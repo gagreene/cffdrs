@@ -281,6 +281,8 @@ class FBP:
         if '_range_policy' not in state:
             self._range_policy = 'error'
         self._running_fbp = False
+        if self.initialized:
+            self._restore_fuel_grid_shape()
 
     def _bind_templates(self) -> None:
         """
@@ -453,6 +455,27 @@ class FBP:
                 values[name] = mask.where(self._wheat_cells, value, values[name])
         return values
 
+    def _restore_fuel_grid_shape(self) -> None:
+        """Repair extra leading axes introduced by old one-cell fuel updates."""
+        shape = self.ref_array.shape
+        saved_fuel = self._fuel_snapshot
+        normalized = inputs.normalize_fuel_shape(saved_fuel, shape)
+        if saved_fuel.shape == normalized.shape:
+            return
+        inflated = {saved_fuel.shape, np.broadcast_shapes(saved_fuel.shape, shape)}
+        rank = max(1, len(shape))
+        grid_fields = {*constants.valid_outputs, *('_' + name for name in inputs.FUEL_MASKED_NAMES),
+                       '_aspect_in', '_aspect_inv', '_wd_in', '_wd_inv',
+                       '_d0_supplied', '_dj_supplied', '_fmc_supplied', '_d0_res', '_dj_res', '_fmc_res',
+                       'accel_param', 'bfW', 'bros_cfb', 'brsi', 'c6_blend_cfb', 'c6_blend_cfc', 'isz',
+                       'percentile_bros_cfb', 'percentile_cfb'}
+        for name in grid_fields - {'fuel_type'}:
+            value = self.__dict__.get(name)
+            if isinstance(value, np.ndarray) and value.shape in inflated:
+                object.__setattr__(self, name, value.reshape(value.shape[-rank:]))
+        object.__setattr__(self, 'fuel_type', inputs.normalize_fuel_shape(self.fuel_type, shape))
+        self._fuel_snapshot = normalized
+
     def _run_fbp_stages(self) -> list:
         # Check output requests values
         if self.out_request is None:
@@ -532,10 +555,14 @@ class FBP:
             self._update_inputs({'fuel_type': self.fuel_type}, in_place_fuel=True)
         except (ValueError, inputs.InputRangeWarning, inputs.WheatInputWarning):
             checked = self._fuel_snapshot
-            self.fuel_type.data[...] = checked.data
+            live_fuel = self.fuel_type
+            if live_fuel.shape != checked.shape and live_fuel.size == checked.size:
+                live_fuel = live_fuel.reshape(checked.shape)
+            live_fuel.data[...] = checked.data
             if self._hidden_fuel_codes is not None:
-                self.fuel_type.data[checked.mask] = self._hidden_fuel_codes
-            self.fuel_type.mask = checked.mask
+                live_fuel.data[checked.mask] = self._hidden_fuel_codes
+            live_fuel.mask = checked.mask
+            object.__setattr__(self, 'fuel_type', live_fuel)
             raise
         return True
 
@@ -582,9 +609,13 @@ class FBP:
             fuel, self.ftypes = prepared.fuel
             if in_place_fuel:
                 # Keep the payload under temporary masks, including if a later edit is rejected.
-                np.copyto(self.fuel_type.data, fuel.data, where=~mask.getmaskarray(fuel))
-                self.fuel_type.mask = fuel.mask
-                self._hidden_fuel_codes = self.fuel_type.data[fuel.mask] if mask.is_masked(fuel) else None
+                live_fuel = self.fuel_type
+                if live_fuel.shape != fuel.shape:
+                    live_fuel = live_fuel.reshape(fuel.shape)
+                np.copyto(live_fuel.data, fuel.data, where=~mask.getmaskarray(fuel))
+                live_fuel.mask = fuel.mask
+                self._hidden_fuel_codes = live_fuel.data[fuel.mask] if mask.is_masked(fuel) else None
+                object.__setattr__(self, 'fuel_type', live_fuel)
             else:
                 object.__setattr__(self, 'fuel_type', fuel)
                 self._hidden_fuel_codes = None

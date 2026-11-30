@@ -474,9 +474,8 @@ zero, and `wsv` equals the input wind speed. Aspect may be missing on flat groun
 
 Both high-level backends return an ordered list. Array entries are plain NumPy
 arrays, with NaN at missing floating results, never masked arrays. Integer field
-masks follow observed Python exports: `fire_type=0`, `fi_class=-99`, retained
-prepared fuel code beneath its mask, and derived `dj` independent of fuel masks.
-Masked longitude/elevation can instead give derived `dj=0`.
+masks export as `fire_type=0`, `fi_class=-99`, and `fuel_type=0`. Derived `dj`
+depends on longitude and elevation and can export `0` when either is masked.
 
 Most computed floats are float64. Integer `ws`/`ffmc`/`bui`/inverted `wd` and
 integer `d0`/`nd` can retain integer dtypes, as can explicit injected results.
@@ -496,8 +495,8 @@ retained fuel mask, not a universal mask conversion.
 
 Rust expands every output to the full grid shape and treats 0-d inputs as scalars.
 Python may keep scalar-derived fields at `(1,)` and can export legacy memoryview
-values for 0-d inputs. Scalar fuel mixed with full-grid Python inputs also has a
-known coefficient-indexing defect; parity comparisons broadcast fuel explicitly.
+values for 0-d inputs. A scalar fuel applies to every cell in coefficient and
+canopy calculations. Python retains the one-element fuel input in its export.
 Floating results match to rtol 1e-9, integer results exactly. The integer snapshot
 and backend tests preserve conditional types and per-field missing values.
 

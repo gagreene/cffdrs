@@ -97,7 +97,7 @@ def run(cls, kw, stage):
 
 def scenarios():
     """Yield (label, kwargs) for scalar and array input."""
-    for shape in ('scalar', 'array', 'mixed'):
+    for shape in ('scalar', 'array', 'mixed', 'scalar-fuel'):
         scalar = shape == 'scalar'
         for fuel in FUELS:
             for missing in [None, *INPUTS, 'fuel']:
@@ -113,13 +113,15 @@ def scenarios():
                         yield f'{shape} fuel={fuel} missing={missing} p={percentile}', kw
                         continue
                     if not scalar:
-                        kw = {k: (np.full((1, 2), v) if k in INPUTS else v) for k, v in kw.items()}
-                        kw['fuel_type'] = np.array([[fuel, fuel]])
+                        grid_shape = (2, 3) if shape == 'scalar-fuel' else (1, 2)
+                        kw = {k: (np.full(grid_shape, v) if k in INPUTS else v) for k, v in kw.items()}
+                        if shape == 'array':
+                            kw['fuel_type'] = np.array([[fuel, fuel]])
                         if missing in INPUTS:
                             kw[missing][0, 0] = np.nan
                     if missing == 'fuel':
                         kw['fuel_type'] = np.ma.masked_array(np.array([[fuel, fuel]]), mask=[[True, False]]) \
-                            if not scalar else -1
+                            if shape == 'array' else -1
                     yield f'{shape} fuel={fuel} missing={missing} p={percentile}', kw
 
 

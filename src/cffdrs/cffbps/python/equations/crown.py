@@ -51,9 +51,13 @@ def calc_cbh_cfl(*,
     # Own-and-return: never write into the caller's arrays.
     cbh = cbh.copy()
     cfl = cfl.copy()
+    if fuel_type.ndim == 0:
+        fuel_type = fuel_type.reshape(1)
 
     if ftype is not None:
         ftype_mask = fuel_type == ftype
+        if ftype_mask.size == 1:
+            ftype_mask = ftype_mask.reshape(())
         if cbh_override is None:
             # Indexed lookup: an unknown fuel-type code fails with a KeyError naming it
             # (nothing upstream validates an explicitly passed ftype).
@@ -79,6 +83,8 @@ def calc_cbh_cfl(*,
     else:
         for ft in mask.unique(fuel_type[~fuel_type.mask]):
             ftype_mask = fuel_type == ft
+            if ftype_mask.size == 1:
+                ftype_mask = ftype_mask.reshape(())
             cbh[ftype_mask], cfl[ftype_mask] = cbh_cfl_ht_lut[ft][:2]
 
     return cbh, cfl

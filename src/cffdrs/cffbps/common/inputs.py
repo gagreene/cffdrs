@@ -325,6 +325,13 @@ def fuel_mask_of(fuel_type) -> np.ndarray | None:
     return fuel_mask if fuel_mask.any() else None
 
 
+def normalize_fuel_shape(fuel_type: MaskedArray, shape: tuple[int, ...]) -> MaskedArray:
+    """Keep a one-cell fuel with extra singleton axes from expanding the model shape."""
+    if fuel_type.size == 1 and fuel_type.ndim > max(1, len(shape)):
+        return fuel_type.reshape(1)
+    return fuel_type
+
+
 def normalize_gc_updates(updates):
     if 'gcf' not in updates:
         return updates
@@ -414,7 +421,8 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
     refresh = False
     unmasked = False
     if 'fuel_type' in updates:
-        fuel = prepare_fuel_type(updates['fuel_type'], convert_fuel_type_codes)
+        codes, ftypes = prepare_fuel_type(updates['fuel_type'], convert_fuel_type_codes)
+        fuel = normalize_fuel_shape(codes, shape), ftypes
     next_fuel = current_fuel if fuel is None else fuel[0]
     wheat_transition = wheat_selection(current_fuel).any() or wheat_selection(next_fuel).any()
     shape_bound = fixed_shape or wheat_transition

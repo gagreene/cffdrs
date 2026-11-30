@@ -28,10 +28,11 @@ uv run --no-sync python tools/compare_backends.py [--markdown]
 ```
 
 Scenarios: every fuel code 1-20 plus invalid codes 0 and 99, each input missing in
-turn, percentile 50 and 90, scalar / array / mixed (array fuel, scalar weather)
-input, and three states (`init`: before any stage; `run`: after `runFBP()`;
-`calcFMC`: after the first four stages). The wheat integration check on
-2026-11-29 compared 4,356 legacy scenarios with **no value difference**.
+turn, percentiles 50 and 90, and scalar, array, and mixed inputs. The mixed
+scenarios cover both array fuel with scalar weather and scalar fuel with
+non-square raster weather. Each scenario checks three states (`init` before
+any stage, `run` after `runFBP()`, and `calcFMC` after the first four stages).
+The expanded comparison covers 5,808 scenarios with **no value difference**.
 `tests/cffbps/test_wheat_fbp.py` checks wheat separately, including mixed
 rasters, staged injections and agreement with the pinned ConPyro fixture.
 
@@ -47,7 +48,7 @@ plan to change), **open** (should be revisited), **fixed** (kept for history).
 
 | ID | Area | Python | Rust | Impact | Status |
 |---|---|---|---|---|---|
-| BD-01 | Shape with mixed scalar / array inputs | Fields derived only from scalar inputs (`bui`, `ffmc`, `ws`, `wd` before inversion, `fF`, `fmc`, `fme`, `latn`, `nd`, `sf`, `d0`, `dj`, `m`) keep shape `(1,)`; the rest have the grid shape. Exception: when the fuel grid has masked or invalid cells the fuel mask gives every input and result the grid shape (BD-F6), so these fields match Rust and the shape-difference counts of `tools/compare_backends.py` for invalid fuel codes 0 and 99 drop (for example `bui` 1,452 to 1,320) | Every field has the grid shape | Callers that index results get the same values; shapes differ | intentional (D12c); parity tests broadcast |
+| BD-01 | Shape with mixed scalar / array inputs | Fields derived only from scalar inputs (`bui`, `ffmc`, `ws`, `wd` before inversion, `fF`, `fmc`, `fme`, `latn`, `nd`, `sf`, `d0`, `dj`, `m`) can keep shape `(1,)`. A scalar `fuel_type` also retains shape `(1,)` on raster runs. Applying an array fuel mask gives the weather inputs and computed results the grid shape (BD-F6). | Every field has the grid shape | Broadcasting gives the same values | intentional (D12c) |
 | BD-02 | `d0` / `dj` before `calcFMC`, array input | A bare `nan` (the getter returns `np.nan` for an unset attribute) | A full-shape array of NaN | None in practice; code that checks `np.isnan(x)` works for both | accepted |
 | BD-03 | Dtype of `fire_type` / `fi_class` before the producing stage runs, array input | `fire_type` float64, `fi_class` int8 (leftover templates) | int64 for both | None; after `runFBP()` both are int64 | accepted |
 
@@ -61,7 +62,6 @@ plan to change), **open** (should be revisited), **fixed** (kept for history).
 | BD-07 | In-place edits to inputs | Python reads edits made through retained NumPy references, including latitude. The FMC cache is keyed on content. NumPy slice writes bypass range validation. | Rust copies inputs. Pass edited data through the named input routes. | intentional (D16e) |
 | BD-08 | A `calcX` step after `runFBP()` | Allowed (everything is stored) | `RuntimeError`: call `reset()` first (unrequested intermediates were not stored) | intentional (D16a) |
 | BD-09 | Freed fields | Never freed | Reading a field outside `out_request` after a run, or after its last planned reader, raises `ValueError` naming the field | intentional (D5) |
-| BD-10 | Scalar fuel with grid inputs | Coefficient indexing defect in the reference for this mix | Parity tests broadcast the fuel explicitly | open: a reference defect, not a Rust one |
 | BD-11 | Missing-input scalar exports | Masked scalar results export the backing data (zero, float) instead of NaN / the integer sentinel; unmasked NaN stays NaN | Reproduced by `rust/_scalar_masks.py`, a hand-written table of which stage consumes which input mask | accepted, **open as a risk**: see below |
 | BD-12 | Threads | Argument ignored | `threads=1` default, 0 = all cores, results independent of the count | intentional (D6) |
 | BD-13 | Direct crate API | n/a | `run_grid` and `BehaviourGrids` give all-NaN for non-modeled cells; `PythonCompat` (used by the Python package) reproduces Python | intentional |
@@ -76,6 +76,7 @@ To validate an edited array, assign the whole field again, for example `model.ws
 
 | ID | What | Where |
 |---|---|---|
+| BD-10 | Scalar fuel with raster inputs raised indexing errors in Python coefficient and canopy calculations. Rust could expose the underlying code for an invalid scalar fuel on a raster. One-cell fuel replacements with excess axes could change the raster shape. | The Python stages use scalar boolean selection for a uniform fuel. Rust exports code 0 for masked fuel. Python and Rust keep the model's grid shape when a one-cell replacement has excess axes. `test_final_review_regressions.py` checks these cases against explicit fuel grids. |
 | BD-F1 | Scalar fuels 10-13 (mixedwood) with missing `lat`, `long` or `elevation` and percentile not 50: Python exports `hros` / `bros` 0.0 (masked), Rust gave NaN | `_scalar_masks.py` growth rule now covers fuels 10-13; test `test_scalar_mixedwood_growth_keeps_the_foliar_moisture_mask` |
 | BD-F2 | A missing `d0` / `dj` override exported 0.0 before `calcFMC` (found by the final scoped review) | `ScalarMasks.set`; test `test_missing_date_override_exports_nan_before_and_after_calcfmc` |
 | BD-F4 | `fmc` became an override like `d0` / `dj` (sticky, `initialize(fmc=...)`, missing cell exports NaN); the CuPy backend has no override and only derives `fme` from a `fmc` given to `setParams` | Python/Rust `set_override('fmc')`; tests `test_fmc_override_*`, `test_override_routes[fmc-*]` |
@@ -100,5 +101,4 @@ To validate an edited array, assign the whole field again, for example `model.ws
    `percentile_growth` NaN, non-square and large grids, and threads above 1. Each added
    scenario family should either show no difference or add a row here.
 3. **Run the tool before each release** and attach the table to the release notes.
-4. **BD-10 and BD-14** need decisions from the owner (fix the reference defect; audit
-   CuPy), not code in this register.
+4. **BD-14** tracks the experimental CuPy backend audit.
