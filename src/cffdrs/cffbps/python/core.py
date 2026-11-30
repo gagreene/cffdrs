@@ -948,9 +948,10 @@ class FBP:
         """
         Function to calculate total fuel consumed (kg/m^2).
 
-        No fuel is consumed (ffc, wfc, sfc, cfc and tfc are 0) where the head rate of spread is 0,
-        and consumption is missing where the rate of spread is missing. The adjustment is made
-        here, after the crown calculations have used sfc, so it does not change the fire type.
+        For legacy fuels, consumption is zero where head spread is zero and missing where
+        head spread is missing. For wheat fuels, zero head spread gives zero sfc and tfc.
+        Wheat cfc is zero and ffc and wfc remain missing. The adjustment follows the crown
+        calculations, which use the surface consumption formula value.
 
         :return: None
         """
@@ -1168,7 +1169,7 @@ class FBP:
         """
         Initialize the FBP object with the provided parameters.
 
-        :param fuel_type: CFFBPS fuel type (numeric code: 1-20)
+        :param fuel_type: CFFBPS fuel type (numeric codes 1–20 and 30–32)
             Model 1: C-1 fuel type ROS model
             Model 2: C-2 fuel type ROS model
             Model 3: C-3 fuel type ROS model
@@ -1189,6 +1190,9 @@ class FBP:
             Model 18: S-3 fuel type ROS model
             Model 19: Non-fuel (NF)
             Model 20: Water (WA)
+            Model 30: Cheney natural grass (unharvested wheat)
+            Model 31: Cheney cut or grazed grass (harvested wheat)
+            Model 32: Cheney eaten-out grass (harvested and baled wheat)
         :param wx_date: Date of weather observation (used for fmc calculation) (YYYYMMDD)
         :param lat: Latitude of area being modelled (Decimal Degrees, floating point)
         :param long: Longitude of area being modelled (Decimal Degrees, floating point)
@@ -1203,6 +1207,10 @@ class FBP:
         :param pdf: Percent dead fir (%, value from 0-100)
         :param gfl: Grass fuel load (kg/m^2)
         :param gcf: Grass curing factor (%, value from 0-100)
+        :param temp: Air temperature (°C) for the AM60 moisture estimate for codes 30–32
+        :param rh: Relative humidity (%) for the AM60 moisture estimate for codes 30–32
+        :param cheney_mf_override: Measured standing dead-fuel moisture (%) for codes 30–32.
+            Finite values override the AM60 estimate cell by cell.
         :param d0: Julian date of minimum foliar moisture content (if None, it will be calculated based on latitude).
             In an array a negative cell (use -1) is calculated; a negative scalar is the same as None
         :param dj: Julian date of modelled fire (if None, it will be calculated from wx_date). In an array a negative

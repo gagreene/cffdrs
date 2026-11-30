@@ -440,6 +440,12 @@ The CuPy backend was last run on one NVIDIA RTX 5090 (CUDA 13.3, Python 3.14, `c
 from cffdrs.cffbps.cupy import FBP   # requires cupy + CUDA
 ```
 
+To reuse a CuPy model, edit its `fuel_type` array in place or use `setParams`
+to replace it. Pass a fuel change and any required weather changes together
+in one `setParams` call. Array updates can broadcast to the existing grid.
+The next `runFBP()` recomputes spread, consumption, and intensity for the
+current fuels and inputs.
+
 > **Experimental GPU backend.** Legacy fuels retain the older CuPy
 > implementation and its missing-data conventions. CuPy defaults to `float32`.
 > The Cheney grass and wheat models are checked against the same ConPyro

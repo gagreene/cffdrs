@@ -427,17 +427,18 @@ zero, and `wsv` equals the input wind speed. Aspect may be missing on flat groun
   final CFB would overwrite percentile-adjusted HROS and reintroduce the original
   ordering bug.
 
-- **No fuel is consumed when the fire does not spread.** `calcTFC` (the last consumption
-  step, after the crown calculations have used `sfc`) sets `ffc`, `wfc`, `sfc`, `cfc` and
-  `tfc` to 0 where the head ROS is exactly 0 (for example D-2 with BUI < 70, or an injected
-  `hros` of 0), and to NaN where the ROS is NaN, even for fuels whose `sfc` does not itself
-  use the missing input (a missing FFMC or wind makes `sfc` NaN). Because it runs in
-  `calcTFC`, reading `sfc` before that step still gives the formula value, and `rso`,
-  `cfb` and the fire type are not affected. Non-fuel, water and invalid fuel cells have a
-  NaN ROS, so their consumption stays NaN. Python: `consumption.zero_without_spread`; Rust:
-  `consumption::without_spread` (fused `run()` and the stage engine); the experimental CuPy backend
-  applies the same rule in its `calcTFC`, checked only through a NumPy stand-in for `cupy`
-  (`tests/cffbps/test_cupy_consumption.py`), not on a GPU.
+- **No fuel is consumed when the fire does not spread.** For legacy fuels,
+  `calcTFC` sets `ffc`, `wfc`, `sfc`, `cfc`, and `tfc` to zero where head ROS is
+  zero and to NaN where head ROS is NaN. This includes fuels whose surface
+  consumption formula can yield a value with missing FFMC or wind. For wheat
+  fuels, zero head ROS gives zero `sfc` and `tfc`. Crown consumption `cfc` is
+  zero, and forest-floor `ffc` and woody `wfc` consumption remain missing.
+  Crown calculations use the formula value of `sfc` before `calcTFC` adjusts it.
+  Python and Rust raster outputs give NaN head ROS and total consumption for
+  non-fuel, water, and invalid cells. The legacy rule is implemented by
+  `consumption.zero_without_spread` in Python, `consumption::without_spread`
+  in Rust, and `calcTFC` in CuPy. CuPy checks use a NumPy stand-in in
+  `tests/cffbps/test_cupy_consumption.py` and have also run on an RTX 5090.
 
 - **`fmc` is an override, like `d0` and `dj`.** A foliar moisture content given by the user
   (`initialize(fmc=...)`, `set_override('fmc', ...)`, `setParams({'fmc': ...})`, assigning `fbp.fmc`,
