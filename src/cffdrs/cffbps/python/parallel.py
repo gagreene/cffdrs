@@ -103,7 +103,7 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     """
     Function breaks input arrays into blocks and processes each block with a different worker/processor.
     Uses the runFBP function in the FBP class.
-    :param fuel_type: CFFBPS fuel type (numeric code: 1-20)
+    :param fuel_type: CFFBPS fuel type (numeric codes 1-20 and 30-32)
         Model 1: C-1 fuel type ROS model
         Model 2: C-2 fuel type ROS model
         Model 3: C-3 fuel type ROS model
@@ -124,6 +124,7 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
         Model 18: S-3 fuel type ROS model
         Model 19: Non-fuel (NF)
         Model 20: Water (WA)
+        Models 30-32: Cheney grass models also used for wheat
     :param wx_date: Date of weather observation (used for fmc calculation) (YYYYMMDD)
     :param lat: Latitude of area being modelled (Decimal Degrees, floating point)
     :param long: Longitude of area being modelled (Decimal Degrees, floating point)
@@ -201,10 +202,10 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     :param convert_fuel_type_codes: Convert from CFS cffdrs R fuel type grid codes
         to the grid codes used in this module
     :param num_processors: Number of cores for multiprocessing
-    :param block_size: Size of blocks (# raster cells) for multiprocessing.
+    :param block_size: Positive tile width and height in raster cells.
         If block_size is None, an optimal block size will be estimated automatically.
     :param out_of_range: Reject invalid input or apply explicit clipping with diagnostics.
-    :return: Concatenated output array from all workers
+    :return: A list of full rasters in the requested field order
     """
     gc = inputs.resolve_gc(gc, gcf)
     # Apply the same default output request runFBP uses; the output-array sizing
@@ -281,6 +282,8 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
     if block_size is None:
         block_size = _estimate_optimal_block_size(array_shape=array_list[0].shape,
                                                   num_processors=num_processors)
+    elif block_size <= 0:
+        raise ValueError('block_size must be positive')
 
     # Split input arrays into blocks and track their positions
     array_blocks = []
@@ -317,13 +320,9 @@ def fbpMultiprocessArray(fuel_type: int | str | np.ndarray,
             pool.close()  # Stop accepting new tasks
             pool.join()  # Wait for all tasks to finish
 
-    # Place the processed blocks back into the output array
+    # Use each input block's footprint so scalar-derived results fill every cell.
     for result, (i, j) in results:
-        for idx, _ in enumerate(out_request):
-            result_shape = result[idx].shape
-            slice_i_end = i + result_shape[1]
-            slice_j_end = j + result_shape[2]
-
-            output_arrays[idx][:, i:slice_i_end, j:slice_j_end] = result[idx]
+        for output, values in zip(output_arrays, result, strict=True):
+            output[:, i:i + block_size, j:j + block_size] = values
 
     return output_arrays

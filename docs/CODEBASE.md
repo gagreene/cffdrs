@@ -83,7 +83,8 @@ It then estimates block size from available memory
 (`psutil`) and processor count, splits array inputs into non-overlapping blocks,
 runs a fresh `FBP()` per block via `multiprocessing.Pool.starmap` (return-value
 based, no shared memory/queues), stitches block results back into full output
-arrays by position. `num_processors < 2` is bumped to 2 with a `warnings.warn(...)`
+arrays by position. Scalar-derived outputs are broadcast across each block.
+`num_processors < 2` is bumped to 2 with a `warnings.warn(...)`
 (not a `print()`); an invalid `out_request` raises inside the worker's `runFBP()`
 call and propagates cleanly back out through `pool.starmap`, not swallowed.
 
