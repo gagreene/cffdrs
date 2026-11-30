@@ -55,8 +55,12 @@ reports the input name, allowed bounds, invalid count and sample values.
 Grid creation and input updates also check ranges. The existing infallible
 `run(&input)` is available for prepared scalar inputs.
 
-Version 0.6 adds the three ConPyro wheat fuels. For codes 30 (unharvested),
-31 (harvested) and 32 (baled), supply `temp` (°C) and `rh` (%) or
+Version 0.6 adds the Cheney natural (30), cut or grazed (31), and eaten-out
+(32) grass spread models. The same models apply to unharvested, harvested,
+and harvested-and-baled wheat, respectively, as evaluated in fully cured
+crops. [Cruz et al. (2020)](https://doi.org/10.1071/WF19139)
+
+For these codes, supply `temp` (°C) and `rh` (%) or
 `cheney_mf_override` (measured standing dead-fuel moisture in %). These
 are optional fields on `FbpInput` and `GridInput`. Where neither measurement
 nor AM60 weather is available, wheat spread that depends on moisture is NaN.
@@ -66,7 +70,8 @@ respectively, following the ConPyro terrain extension.
 When migrating struct literals, initialize the new fields to `None` where
 unused and wrap previously supplied grass load and curing in `Some(...)`.
 `None` selects the fuel-specific defaults. These are 0.35 kg/m² and 80%
-for legacy fuels and 0.53/0.39/0.32 kg/m² and 100% for wheat. Use
+for legacy fuels and 0.53/0.39/0.32 kg/m² and 100% for codes 30–32, based on
+the wheat application. Supply site-specific load and curing for grassland runs. Use
 `FbpGrid::apply_inputs` to validate a fuel change and its companion inputs as
 one transaction. For a standalone `CellState`, construct a new state from a
 changed `FbpInput` to re-resolve omitted defaults.
