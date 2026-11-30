@@ -1,6 +1,7 @@
 ﻿"""Behavior of the wheat fuels through the public FBP interfaces."""
 
 import json
+import pickle
 from pathlib import Path
 from warnings import catch_warnings, simplefilter
 
@@ -163,6 +164,117 @@ def test_python_inplace_moisture_edit_checks_weather_fallback():
     model.cheney_mf_override[0] = np.nan
     with pytest.raises(ValueError, match='temp and rh'):
         model.runFBP()
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+@pytest.mark.parametrize('original, replacement', [(30, 32), (30, 2), (2, 30)])
+def test_python_retained_fuel_array_updates_wheat_behavior(original, replacement):
+    weather = dict(ffmc=90., bui=80., cheney_mf_override=8., slope=40.)
+    model = _build('python', fuel_type=np.array([original, 31]), **weather)
+    model.runFBP()
+    fuel = model.fuel_type
+    for codes in ([replacement, 31], [replacement, 19]):
+        fuel[:] = codes
+        fresh = _build('python', fuel_type=np.array(codes), **weather)
+        np.testing.assert_allclose(model.runFBP(), fresh.runFBP())
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_validates_live_fuel_edits_with_companion_weather():
+    model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=8.)
+    before = model.runFBP()
+    fuel = model.fuel_type
+    fuel[0] = 2
+    with pytest.raises(ValueError, match='ffmc'):
+        model.runFBP()
+    np.testing.assert_array_equal(fuel, [30, 31])
+    np.testing.assert_allclose(model.runFBP(), before)
+    fuel[0] = 2
+    model.setParams({'ffmc': 90., 'bui': 80., 'hros': np.array([10., 10.])})
+    np.testing.assert_array_equal(model.getParams(['hros'])[0], [10., 10.])
+    fresh = _build('python', fuel_type=np.array([2, 31]), ffmc=90., bui=80., cheney_mf_override=8.)
+    np.testing.assert_allclose(model.runFBP(), fresh.runFBP())
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_staged_consumption_rechecks_live_fuel_codes_without_r_conversion():
+    model = _build('python', fuel_type=np.array([30, 13]), convert_fuel_type_codes=True,
+                   ffmc=90., bui=80., cheney_mf_override=8.)
+    model.calcSFC()
+    model.fuel_type[0] = 32
+    model.calcSFC()
+    np.testing.assert_array_equal(model.getParams(['fuel_type'])[0], [32, 19])
+    assert model.getParams(['sfc'])[0][0] == pytest.approx(.32)
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_staged_wind_uses_newly_unmasked_fuel():
+    weather = dict(slope=np.array([40., 20.]), ffmc=90., bui=80., cheney_mf_override=8.)
+    model = _build('python', fuel_type=np.ma.array([2, 31], mask=[True, False]), **weather)
+    fresh = _build('python', fuel_type=np.array([2, 31]), **weather)
+    model.fuel_type[0] = 2
+    for stage in ('invertWindAspect', 'calcSF', 'calcISZ', 'calcFMC', 'calcISI_RSI_BE', 'calcROS'):
+        getattr(model, stage)()
+        getattr(fresh, stage)()
+    fields = ['sf', 'wd', 'hros']
+    for actual, expected in zip(model.getParams(fields), fresh.getParams(fields), strict=True):
+        np.testing.assert_allclose(*np.broadcast_arrays(actual, expected))
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_temporary_fuel_mask_preserves_hidden_crop_code():
+    model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=8.,
+                   out_request=['fuel_type', 'hros', 'sfc', 'accel'])
+    before = [value.copy() for value in model.runFBP()]
+    live_fuel = model.fuel_type
+    live_fuel.mask[0] = True
+    fuel, head, load, accel = model.runFBP()
+    assert fuel[0] == 0 and accel[0] == 0.
+    assert np.isnan(head[0]) and np.isnan(load[0])
+    live_fuel.mask[0] = False
+    np.testing.assert_allclose(model.runFBP(), before)
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_rejected_fuel_edit_restores_masked_crop_code():
+    model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=8.)
+    before = model.runFBP()
+    live_fuel = model.fuel_type
+    live_fuel.mask[0] = True
+    model.runFBP()
+    live_fuel[0] = 2
+    with pytest.raises(ValueError, match='ffmc'):
+        model.runFBP()
+    assert live_fuel.mask[0]
+    live_fuel.mask[0] = False
+    np.testing.assert_allclose(model.runFBP(), before)
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+def test_python_restores_pickled_model_without_fuel_snapshot():
+    model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=8.)
+    before = model.runFBP()
+    del model._fuel_snapshot, model._hidden_fuel_codes, model._running_fbp
+    restored = pickle.loads(pickle.dumps(model))
+    np.testing.assert_allclose(restored.runFBP(), before)
+    restored.setParams({'ws': 22.})
+    restored.fuel_type[0] = 32
+    fresh = _build('python', fuel_type=np.array([32, 31]), cheney_mf_override=8., ws=22.)
+    np.testing.assert_allclose(restored.runFBP(), fresh.runFBP())
+
+
+@pytest.mark.filterwarnings('ignore:Wheat consumed load')
+@pytest.mark.parametrize('backend', ('python', 'rust'))
+@pytest.mark.parametrize('name, defaults', [('gfl', [.35, .53]), ('gcf', [80., 100.])])
+def test_clearing_grass_input_restores_mixed_fuel_defaults(backend, name, defaults):
+    weather = dict(fuel_type=np.array([14, 30]), ffmc=90., bui=80., cheney_mf_override=8.)
+    grass = dict(gfl=.5, gcf=90.)
+    model = _build(backend, **weather, **grass)
+    model.runFBP()
+    model.setParams({name: None})
+    fresh = _build(backend, **weather, **{field: value for field, value in grass.items() if field != name})
+    np.testing.assert_allclose(getattr(model, name), defaults)
+    np.testing.assert_allclose(model.runFBP(), fresh.runFBP())
 
 
 @pytest.mark.parametrize('backend', ('python', 'rust'))

@@ -233,7 +233,8 @@ so the combined wind speed equals the original wind speed. Small roundoff
 outside a bound snaps to the bound. For larger finite deviations, opt in with
 `FBP.initialize(..., out_of_range='clip')` to receive an `InputRangeWarning`
 per clipped field. Infinities raise in either mode. Use whole-field assignment
-or `setParams` for checked edits. Direct NumPy slice writes bypass those checks.
+or `setParams` for checked edits. The Python backend also rechecks fuel array
+edits when calculations resume. Other NumPy slice writes bypass range checks.
 
 ### Cheney grass and wheat fuel types
 
@@ -283,8 +284,9 @@ leave those inputs masked on wheat cells and wheat weather masked on other fuels
 Omitted `gcf` uses 100% on wheat. The curing function accepts 20–100%, with
 the empirical wheat comparison at 100%. Omitted or masked `gfl` uses the
 crop-specific value in the table. Supply a measured estimate to override the
-default. Zero load gives zero spread and intensity. Final consumption also
-goes to zero when head spread goes to zero. Crown contributions are zero,
+default. To restore the fuel-specific defaults after an override, set `gfl`
+or `gcf` to `None` via `setParams`. Zero load gives zero spread and intensity.
+Final consumption also goes to zero when head spread goes to zero. Crown contributions are zero,
 and FBP ISI and buildup diagnostics are missing on wheat.
 
 This implementation follows the [ConPyro conventions](https://github.com/gagreene/conpyro/blob/b388db795b654c7ade80cf3ed342eb6e976ede67/docs/reference/cheney_cruz/REFERENCE.md)
