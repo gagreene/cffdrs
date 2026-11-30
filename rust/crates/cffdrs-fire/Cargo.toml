@@ -1,6 +1,6 @@
 [package]
 name = "cffdrs-fire"
-version = "0.5.0"
+version = "0.6.0"
 edition.workspace = true
 description = "Canadian Forest Fire Danger Rating System equations for Fire Behaviour Prediction and the Fire Weather Index, implemented in pure Rust."
 readme = "README.md"

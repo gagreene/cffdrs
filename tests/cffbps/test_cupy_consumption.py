@@ -47,6 +47,19 @@ def test_calc_tfc_consumes_no_fuel_without_spread(cupy_core, dtype):
     assert fbp.tfc.dtype == dtype
 
 
+# ---- wheat routing tests ----
+@pytest.mark.parametrize('fuel', [30, 'WHEAT_HARVESTED', np.array([2, 32]),
+                                  np.array(['C2', 'WHEAT_UNHARVESTED'])])
+def test_cupy_rejects_wheat_before_other_inputs(cupy_core, fuel):
+    fbp = cupy_core.FBP()
+    with pytest.raises(NotImplementedError, match='Wheat fuel types'):
+        fbp.initialize(fuel_type=fuel, temp=30, rh=20)
+    with pytest.raises(NotImplementedError, match='Wheat fuel types'):
+        fbp.setParams({'fuel_type': fuel})
+    with pytest.raises(NotImplementedError, match='Wheat fuel types'):
+        fbp.fuel_type = fuel
+
+
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
 @pytest.mark.parametrize(('fuel', 'curing'), [(2, 80.0), (14, 1e-18)])
 def test_flat_slope_uses_input_wind_exactly(cupy_core, dtype, fuel, curing):

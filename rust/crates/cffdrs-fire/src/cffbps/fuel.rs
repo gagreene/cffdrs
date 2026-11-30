@@ -1,7 +1,7 @@
 //! CFFBPS fuel types and their per-fuel parameter tables.
 
 /// CFFBPS fuel type (mirrors the numeric codes in the Python `constants`
-/// module). Codes 1-18 are modeled fuels; 19 is non-fuel and 20 is water;
+/// module). Codes 1-18 and 30-32 are modeled fuels; 19 is non-fuel and 20 is water;
 /// any other code is carried as `Unknown` so behaviour is unchanged.
 ///
 /// The enum is `#[non_exhaustive]`: match it with a wildcard arm.
@@ -48,7 +48,13 @@ pub enum FuelType {
     NonFuel,
     /// Water (code 20).
     Water,
-    /// Any code outside 1..=20, preserved verbatim.
+    /// Standing unharvested wheat (code 30).
+    WheatUnharvested,
+    /// Harvested wheat stubble (code 31).
+    WheatHarvested,
+    /// Harvested and baled wheat stubble (code 32).
+    WheatBaled,
+    /// An unrecognized code, preserved verbatim.
     ///
     /// Build this variant through [`FuelType::from_code`] rather than by hand:
     /// `from_code` is the canonical constructor, so a hand-built
@@ -114,6 +120,9 @@ impl FuelType {
             Self::S3 => 18,
             Self::NonFuel => 19,
             Self::Water => 20,
+            Self::WheatUnharvested => 30,
+            Self::WheatHarvested => 31,
+            Self::WheatBaled => 32,
             Self::Unknown(code) => code,
         }
     }
@@ -128,17 +137,24 @@ impl FuelType {
             Self::C5 => (18.0, 1.2),
             Self::C6 => (7.0, 1.8),
             Self::C7 => (10.0, 0.5),
-            Self::D1 | Self::D2 | Self::O1a | Self::O1b | Self::S1 | Self::S2 | Self::S3 => {
-                (0.0, 0.0)
-            }
+            Self::D1
+            | Self::D2
+            | Self::O1a
+            | Self::O1b
+            | Self::S1
+            | Self::S2
+            | Self::S3
+            | Self::WheatUnharvested
+            | Self::WheatHarvested
+            | Self::WheatBaled => (0.0, 0.0),
             Self::M1 | Self::M2 | Self::M3 | Self::M4 => (6.0, 0.8),
             Self::NonFuel | Self::Water | Self::Unknown(_) => (f64::NAN, f64::NAN),
         };
         CrownFuel { cbh, cfl }
     }
 
-    /// Convert an integer fuel code to a `FuelType`. Total: codes outside
-    /// 1..=20 become `Unknown(code)`.
+    /// Convert an integer fuel code to a `FuelType`. Unrecognized codes
+    /// become `Unknown(code)`.
     #[must_use]
     pub const fn from_code(code: i32) -> Self {
         match code {
@@ -162,6 +178,9 @@ impl FuelType {
             18 => Self::S3,
             19 => Self::NonFuel,
             20 => Self::Water,
+            30 => Self::WheatUnharvested,
+            31 => Self::WheatHarvested,
+            32 => Self::WheatBaled,
             other => Self::Unknown(other),
         }
     }
@@ -193,34 +212,51 @@ impl FuelType {
         )
     }
 
-    /// Fuels that get a fire type class: every code below 19 (the modeled
-    /// fuels, plus unknown negative codes, see above); non-fuel, water and
-    /// codes above 20 do not.
+    /// Fuels that get a fire type class, including wheat and the legacy
+    /// range below 19 (including unknown negative codes).
     pub(crate) const fn is_fuel(self) -> bool {
-        self.code() < 19
+        self.code() < 19 || self.is_wheat()
     }
 
-    /// True for the modeled fuels (codes 1..=18).
+    /// True for the modeled fuels (codes 1..=18 and 30..=32).
     #[must_use]
     pub const fn is_modeled(self) -> bool {
-        matches!(self.code(), 1..=18)
+        matches!(self.code(), 1..=18) || self.is_wheat()
     }
 
     /// True for fuels that never crown (`constants.non_crowning_fuels`).
     #[must_use]
     pub const fn is_non_crowning(self) -> bool {
-        matches!(
-            self,
-            Self::D1 | Self::D2 | Self::O1a | Self::O1b | Self::S1 | Self::S2 | Self::S3
-        )
+        self.is_wheat()
+            || matches!(
+                self,
+                Self::D1 | Self::D2 | Self::O1a | Self::O1b | Self::S1 | Self::S2 | Self::S3
+            )
     }
 
     /// True for open fuels (`constants.open_fuel_types`).
     #[must_use]
     pub const fn is_open(self) -> bool {
+        self.is_wheat()
+            || matches!(
+                self,
+                Self::C1
+                    | Self::C7
+                    | Self::D2
+                    | Self::O1a
+                    | Self::O1b
+                    | Self::S1
+                    | Self::S2
+                    | Self::S3
+            )
+    }
+
+    /// True for the three Cheney/Cruz wheat fuel types.
+    #[must_use]
+    pub const fn is_wheat(self) -> bool {
         matches!(
             self,
-            Self::C1 | Self::C7 | Self::D2 | Self::O1a | Self::O1b | Self::S1 | Self::S2 | Self::S3
+            Self::WheatUnharvested | Self::WheatHarvested | Self::WheatBaled
         )
     }
 
@@ -251,6 +287,9 @@ impl FuelType {
             Self::S2 => rp(40.0, 0.0438, 1.7, 0.75, 63.0, 1.256),
             Self::S3 => rp(55.0, 0.0829, 3.2, 0.75, 31.0, 1.590),
             Self::NonFuel | Self::Water | Self::Unknown(_) => rp(0.0, 0.0, 0.0, 0.0, 1.0, 1.0),
+            Self::WheatUnharvested | Self::WheatHarvested | Self::WheatBaled => {
+                rp(NAN, NAN, NAN, NAN, NAN, NAN)
+            }
         }
     }
 }

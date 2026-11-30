@@ -58,8 +58,16 @@ impl<'a> From<&'a Vec<f64>> for PerCell<'a> {
 }
 
 impl PerCell<'_> {
+    /// The value for cell `i` (`Cells` must have been length-checked).
+    #[inline]
+    pub(crate) fn at(&self, i: usize) -> f64 {
+        match self {
+            PerCell::Const(v) => *v,
+            PerCell::Cells(values) => values[i],
+        }
+    }
     /// Whether this input fits a grid of `n` cells (`Const` always fits).
-    fn check_len(&self, n: usize) -> bool {
+    pub(crate) fn check_len(&self, n: usize) -> bool {
         match self {
             PerCell::Const(_) => true,
             PerCell::Cells(values) => values.len() == n,
@@ -67,19 +75,10 @@ impl PerCell<'_> {
     }
 
     /// The number of values supplied (`Const` is one value).
-    fn supplied_len(&self) -> usize {
+    pub(crate) fn supplied_len(&self) -> usize {
         match self {
             PerCell::Const(_) => 1,
             PerCell::Cells(values) => values.len(),
-        }
-    }
-
-    /// The value for cell `i` (`Cells` must have been length-checked).
-    #[inline]
-    pub(crate) fn at(&self, i: usize) -> f64 {
-        match self {
-            PerCell::Const(v) => *v,
-            PerCell::Cells(values) => values[i],
         }
     }
 }
@@ -157,7 +156,7 @@ impl From<PerCell<'_>> for OwnedPerCell {
 /// itself.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridInput<'a> {
-    /// CFFBPS fuel codes per cell (1..=18 modeled, 19 non-fuel, 20 water; anything else is invalid). Its length defines the grid size.
+    /// Fuel codes per cell: 1..=18 and 30..=32 are modeled, 19 is non-fuel and 20 is water.
     pub fuel_type: &'a [i32],
     /// Latitude, decimal degrees (north positive).
     pub lat: PerCell<'a>,
@@ -173,10 +172,16 @@ pub struct GridInput<'a> {
     pub pct_conifer: PerCell<'a>,
     /// Percent dead balsam fir (0-100; used by M-3/M-4). NaN is not defaulted.
     pub pct_dead_fir: PerCell<'a>,
-    /// Grass fuel load, kg/m^2 (O-1a/O-1b). NaN is not defaulted.
-    pub grass_fuel_load: PerCell<'a>,
-    /// Grass curing factor, percent (0-100; used by O-1a/O-1b).
-    pub grass_curing: PerCell<'a>,
+    /// Grass fuel load, kg/m^2. None selects the fuel's default.
+    pub grass_fuel_load: Option<PerCell<'a>>,
+    /// Grass and wheat curing, percent. None selects the fuel's default.
+    pub grass_curing: Option<PerCell<'a>>,
+    /// Air temperature (°C) for wheat's AM60 moisture estimate.
+    pub temp: Option<PerCell<'a>>,
+    /// Relative humidity (%) for wheat's AM60 moisture estimate.
+    pub rh: Option<PerCell<'a>>,
+    /// Standing dead-fuel moisture for wheat (%), preferred over AM60.
+    pub cheney_mf_override: Option<PerCell<'a>>,
     /// 10-m open wind speed, km/h.
     pub ws: PerCell<'a>,
     /// Wind direction, compass degrees.
@@ -234,6 +239,8 @@ pub enum GridError {
     /// [`crate::cffbps::fbp_grid::FbpGrid::set_override`] was given a field other
     /// than [`Field::D0Override`], [`Field::DjOverride`] or [`Field::FmcOverride`].
     NotAnOverride(Field),
+    /// A batch update used an invalid model input or cleared a required input.
+    InvalidInputUpdate(Field),
 }
 
 impl fmt::Display for GridError {
@@ -251,6 +258,7 @@ impl fmt::Display for GridError {
             GridError::InfiniteDj => {
                 write!(f, "dj override must be finite (it contains infinity)")
             }
+            GridError::InvalidInputUpdate(field) => write!(f, "invalid update to {}", field.name()),
             GridError::NotAnOverride(field) => write!(
                 f,
                 "{} is not an override: use d0_override, dj_override or fmc_override",
@@ -367,8 +375,11 @@ impl GridInput<'_> {
             ("aspect_deg", Some(self.aspect_deg)),
             ("pct_conifer", Some(self.pct_conifer)),
             ("pct_dead_fir", Some(self.pct_dead_fir)),
-            ("grass_fuel_load", Some(self.grass_fuel_load)),
-            ("grass_curing", Some(self.grass_curing)),
+            ("grass_fuel_load", self.grass_fuel_load),
+            ("grass_curing", self.grass_curing),
+            ("temp", self.temp),
+            ("rh", self.rh),
+            ("cheney_mf_override", self.cheney_mf_override),
             ("ws", Some(self.ws)),
             ("wd", Some(self.wd)),
             ("ffmc", Some(self.ffmc)),
@@ -427,8 +438,11 @@ impl Pass<'_, '_> {
             bui: g.bui.at(i),
             pc: g.pct_conifer.at(i),
             pdf: g.pct_dead_fir.at(i),
-            gfl: g.grass_fuel_load.at(i),
-            gcf: g.grass_curing.at(i),
+            gfl: g.grass_fuel_load.map(|v| v.at(i)),
+            gcf: g.grass_curing.map(|v| v.at(i)),
+            temp: g.temp.map(|v| v.at(i)),
+            rh: g.rh.map(|v| v.at(i)),
+            cheney_mf_override: g.cheney_mf_override.map(|v| v.at(i)),
             percentile_growth: g.percentile_growth,
             d0_override: g.d0.map(|d0| d0.at(i)),
             dj_override: self.dj.as_ref().map(|dj| dj.at(i)),
@@ -867,8 +881,11 @@ pub(crate) fn run_checked_fields(
 ///     aspect_deg: (&[180.0, 0.0]).into(),
 ///     pct_conifer: 0.0.into(),
 ///     pct_dead_fir: 0.0.into(),
-///     grass_fuel_load: 0.0.into(),
-///     grass_curing: 0.0.into(),
+///     grass_fuel_load: Some(0.0.into()),
+///     grass_curing: Some(0.0.into()),
+///     temp: None,
+///     rh: None,
+///     cheney_mf_override: None,
 ///     ws: 20.0.into(),
 ///     wd: 270.0.into(),
 ///     ffmc: 90.0.into(),
@@ -933,8 +950,11 @@ pub fn run_grid(input: &GridInput<'_>) -> Result<BehaviourGrids, GridError> {
 ///     aspect_deg: 180.0.into(),
 ///     pct_conifer: 0.0.into(),
 ///     pct_dead_fir: 0.0.into(),
-///     grass_fuel_load: 0.0.into(),
-///     grass_curing: 0.0.into(),
+///     grass_fuel_load: Some(0.0.into()),
+///     grass_curing: Some(0.0.into()),
+///     temp: None,
+///     rh: None,
+///     cheney_mf_override: None,
 ///     ws: 20.0.into(),
 ///     wd: 270.0.into(),
 ///     ffmc: 90.0.into(),

@@ -8,30 +8,30 @@ use cffdrs_fire::stage::Stage;
 use numpy::{PyArray1, PyArrayDyn, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyDict, PyTuple};
 
 /// A scalar remains constant; an array is copied in logical C order.
-enum Snapshot {
+pub(crate) enum Snapshot {
     Const(f64),
     Cells(Vec<f64>, Vec<usize>),
 }
 
 impl Snapshot {
-    fn check_shape(&self, name: &str, expected: &[usize]) -> PyResult<()> {
+    pub(crate) fn check_shape(&self, name: &str, expected: &[usize]) -> PyResult<()> {
         if let Self::Cells(_, shape) = self {
             check_shape(name, shape, expected)?;
         }
         Ok(())
     }
 
-    fn per_cell(&self) -> PerCell<'_> {
+    pub(crate) fn per_cell(&self) -> PerCell<'_> {
         match self {
             Self::Const(v) => PerCell::Const(*v),
             Self::Cells(v, _) => PerCell::Cells(v),
         }
     }
 
-    fn read(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
+    pub(crate) fn read(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
         // Cast before filling so masked integer inputs can represent NaN.
         let array = py
             .import("numpy.ma")?
@@ -74,6 +74,50 @@ pub(crate) struct FbpGrid {
 
 #[pymethods]
 impl FbpGrid {
+    fn apply_inputs(
+        &mut self,
+        py: Python<'_>,
+        codes: &Bound<'_, PyAny>,
+        updates: &Bound<'_, PyDict>,
+    ) -> PyResult<()> {
+        let codes = if codes.is_none() {
+            None
+        } else {
+            let (mut codes, shape) = fuel_snapshot(py, codes)?;
+            if shape.is_empty() {
+                codes.resize(self.grid.len(), codes[0]);
+            } else {
+                check_shape("fuel_type", &shape, &self.shape)?;
+            }
+            Some(codes)
+        };
+        let mut snapshots = Vec::with_capacity(updates.len());
+        for (key, value) in updates {
+            let name: String = key.extract()?;
+            let input = match name.as_str() {
+                "wd" => Field::WdIn,
+                "aspect" => Field::AspectIn,
+                _ => field(&name)?,
+            };
+            let snapshot = if value.is_none() {
+                None
+            } else {
+                let snapshot = Snapshot::read(py, &value)?;
+                snapshot.check_shape(&name, &self.shape)?;
+                Some(snapshot)
+            };
+            snapshots.push((input, snapshot));
+        }
+        py.detach(|| {
+            let values: Vec<_> = snapshots
+                .iter()
+                .map(|(field, value)| (*field, value.as_ref().map(Snapshot::per_cell)))
+                .collect();
+            self.grid.apply_inputs(codes.as_deref(), &values)
+        })
+        .map_err(|e| grid_error(py, &e, &self.shape))
+    }
+
     #[getter]
     fn dj_override_clipped(&self, py: Python<'_>) -> usize {
         py.detach(|| self.grid.dj_override_clipped())
@@ -95,7 +139,8 @@ impl FbpGrid {
     #[pyo3(signature = (
         fuel_type, lat, long, elevation, slope, aspect, pc, pdf, gfl, gcf,
         ws, wd, ffmc, bui, wx_date, percentile_growth=50.0, d0=None, dj=None, fmc=None,
-        out_request=None, stages=None, keep=None, threads=1
+        out_request=None, stages=None, keep=None, threads=1, *,
+        temp=None, rh=None, cheney_mf_override=None
     ))]
     #[allow(
         clippy::too_many_arguments,
@@ -127,6 +172,9 @@ impl FbpGrid {
         stages: Option<Vec<String>>,
         keep: Option<Vec<String>>,
         threads: i64,
+        temp: Option<&Bound<'_, PyAny>>,
+        rh: Option<&Bound<'_, PyAny>>,
+        cheney_mf_override: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let threads = usize::try_from(threads).map_err(|_| {
             PyValueError::new_err("threads must be 0 (all cores) or a positive count")
@@ -155,8 +203,6 @@ impl FbpGrid {
             ("aspect", aspect),
             ("pc", pc),
             ("pdf", pdf),
-            ("gfl", gfl),
-            ("gcf", gcf),
             ("ws", ws),
             ("wd", wd),
             ("ffmc", ffmc),
@@ -168,6 +214,22 @@ impl FbpGrid {
         let d0 = d0.map(|v| Snapshot::read(py, v)).transpose()?;
         let dj = dj.map(|v| Snapshot::read(py, v)).transpose()?;
         let fmc = fmc.map(|v| Snapshot::read(py, v)).transpose()?;
+        let optional = [
+            ("gfl", Some(gfl)),
+            ("gcf", Some(gcf)),
+            ("temp", temp),
+            ("rh", rh),
+            ("cheney_mf_override", cheney_mf_override),
+        ]
+        .into_iter()
+        .map(|(name, value)| {
+            let snapshot = value
+                .filter(|v| !v.is_none())
+                .map(|v| Snapshot::read(py, v))
+                .transpose()?;
+            Ok((name, snapshot))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
         let shape = if fuel_shape.is_empty() {
             inputs
                 .iter()
@@ -175,6 +237,7 @@ impl FbpGrid {
                 .chain(d0.iter())
                 .chain(dj.iter())
                 .chain(fmc.iter())
+                .chain(optional.iter().filter_map(|(_, value)| value.as_ref()))
                 .find_map(|v| match v {
                     Snapshot::Cells(_, s) => Some(s.clone()),
                     Snapshot::Const(_) => None,
@@ -185,6 +248,11 @@ impl FbpGrid {
         };
         for (name, value) in &inputs {
             value.check_shape(name, &shape)?;
+        }
+        for (name, value) in &optional {
+            if let Some(value) = value {
+                value.check_shape(name, &shape)?;
+            }
         }
         if let Some(v) = &d0 {
             v.check_shape("d0", &shape)?;
@@ -209,12 +277,15 @@ impl FbpGrid {
                     aspect_deg: inputs[4].1.per_cell(),
                     pct_conifer: inputs[5].1.per_cell(),
                     pct_dead_fir: inputs[6].1.per_cell(),
-                    grass_fuel_load: inputs[7].1.per_cell(),
-                    grass_curing: inputs[8].1.per_cell(),
-                    ws: inputs[9].1.per_cell(),
-                    wd: inputs[10].1.per_cell(),
-                    ffmc: inputs[11].1.per_cell(),
-                    bui: inputs[12].1.per_cell(),
+                    grass_fuel_load: optional[0].1.as_ref().map(Snapshot::per_cell),
+                    grass_curing: optional[1].1.as_ref().map(Snapshot::per_cell),
+                    temp: optional[2].1.as_ref().map(Snapshot::per_cell),
+                    rh: optional[3].1.as_ref().map(Snapshot::per_cell),
+                    cheney_mf_override: optional[4].1.as_ref().map(Snapshot::per_cell),
+                    ws: inputs[7].1.per_cell(),
+                    wd: inputs[8].1.per_cell(),
+                    ffmc: inputs[9].1.per_cell(),
+                    bui: inputs[10].1.per_cell(),
                     wx_date,
                     percentile_growth,
                     d0: d0.as_ref().map(Snapshot::per_cell),

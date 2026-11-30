@@ -6,6 +6,7 @@ mod cffwis;
 mod fbp_grid;
 mod range_error;
 use cffdrs_fire::grid::{run_grid_with_threads, GridInput, PerCell};
+use fbp_grid::Snapshot;
 use numpy::{PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -13,9 +14,6 @@ use pyo3::types::PyDict;
 
 /// Default percent dead balsam fir for a NaN scalar, as in the Python package.
 const PCT_DEAD_FIR_DEFAULT: f64 = 35.0;
-
-/// Default grass fuel load (kg/m^2) for a NaN scalar, as in the Python package.
-const GRASS_FUEL_LOAD_DEFAULT: f64 = 0.35;
 
 /// The compiled backend exposed as `cffdrs._rust` by the mixed Python/Rust wheel.
 #[pymodule(name = "_rust")]
@@ -35,7 +33,7 @@ fn row_major<T: numpy::Element + Copy>(array: &PyReadonlyArray2<'_, T>) -> Vec<T
 /// The CFFBPS grid pass for one weather step: per-cell fuel/terrain/wind
 /// grids plus scalar ffmc/bui/date. Returns a dict of 2-D float64 arrays
 /// (`hros, bros, raz, wsv, hfi, rso, sros, sfc, fmc, accel`); cells with
-/// fuel codes outside 1..18 are NaN.
+/// fuel codes outside 1..=18 and 30..=32 are NaN.
 ///
 /// `percentile_growth` is a percentile (0-100) of the ROS distribution, not a
 /// percent change: 50 is the unadjusted ROS, values outside (0.001, 99.999) are
@@ -55,8 +53,8 @@ fn row_major<T: numpy::Element + Copy>(array: &PyReadonlyArray2<'_, T>) -> Vec<T
 /// Grids under 4,096 cells always run serially.
 ///
 /// Scalar defaults: a NaN `pct_dead_fir` is replaced by 35.0 and a NaN
-/// `grass_fuel_load` by 0.35 before the grid is built, exactly as the Python
-/// package's `initialize` treats a NaN scalar `pdf` / `gfl`. The per-cell
+/// `grass_fuel_load` selects the fuel's default, as in the Python
+/// package's `initialize`. The per-cell
 /// arrays `pct_conifer` and `grass_curing` get no default: a NaN cell there is
 /// a missing input and propagates as NaN.
 // `PyReadonlyArray2` is pyo3's by-value extraction type for numpy arguments; it
@@ -65,7 +63,7 @@ fn row_major<T: numpy::Element + Copy>(array: &PyReadonlyArray2<'_, T>) -> Vec<T
 #[pyo3(signature = (
     fuel_type, lat, long, elevation, slope_pct, aspect_deg, pct_conifer,
     grass_curing, ws, wd, wx_date, ffmc, bui, pct_dead_fir, grass_fuel_load,
-    percentile_growth, threads = 1
+    percentile_growth, threads = 1, *, temp=None, rh=None, cheney_mf_override=None
 ))]
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 fn run_fbp_grid<'py>(
@@ -87,6 +85,9 @@ fn run_fbp_grid<'py>(
     grass_fuel_load: f64,
     percentile_growth: f64,
     threads: i64,
+    temp: Option<&Bound<'_, PyAny>>,
+    rh: Option<&Bound<'_, PyAny>>,
+    cheney_mf_override: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let threads = usize::try_from(threads).map_err(|_| {
         PyValueError::new_err(format!(
@@ -130,6 +131,16 @@ fn run_fbp_grid<'py>(
     );
     let (pc_s, gc_s) = (row_major(&pct_conifer), row_major(&grass_curing));
     let (ws_s, wd_s) = (row_major(&ws), row_major(&wd));
+    let weather = |name, value: Option<&Bound<'_, PyAny>>| -> PyResult<Option<Snapshot>> {
+        let value = value.map(|v| Snapshot::read(py, v)).transpose()?;
+        if let Some(v) = &value {
+            v.check_shape(name, &[nrows, ncols])?;
+        }
+        Ok(value)
+    };
+    let temp = weather("temp", temp)?;
+    let rh = weather("rh", rh)?;
+    let mf = weather("cheney_mf_override", cheney_mf_override)?;
 
     // Python's `_coerce` defaults for a NaN scalar pdf / gfl (inputs.py).
     let pct_dead_fir = if pct_dead_fir.is_nan() {
@@ -137,12 +148,6 @@ fn run_fbp_grid<'py>(
     } else {
         pct_dead_fir
     };
-    let grass_fuel_load = if grass_fuel_load.is_nan() {
-        GRASS_FUEL_LOAD_DEFAULT
-    } else {
-        grass_fuel_load
-    };
-
     // Arrays are per cell, scalars constant for every cell.
     let input = GridInput {
         fuel_type: &fuel,
@@ -153,8 +158,11 @@ fn run_fbp_grid<'py>(
         aspect_deg: PerCell::Cells(&aspect_s),
         pct_conifer: PerCell::Cells(&pc_s),
         pct_dead_fir: PerCell::Const(pct_dead_fir),
-        grass_fuel_load: PerCell::Const(grass_fuel_load),
-        grass_curing: PerCell::Cells(&gc_s),
+        grass_fuel_load: (!grass_fuel_load.is_nan()).then_some(PerCell::Const(grass_fuel_load)),
+        grass_curing: Some(PerCell::Cells(&gc_s)),
+        temp: temp.as_ref().map(Snapshot::per_cell),
+        rh: rh.as_ref().map(Snapshot::per_cell),
+        cheney_mf_override: mf.as_ref().map(Snapshot::per_cell),
         ws: PerCell::Cells(&ws_s),
         wd: PerCell::Cells(&wd_s),
         ffmc: PerCell::Const(ffmc),

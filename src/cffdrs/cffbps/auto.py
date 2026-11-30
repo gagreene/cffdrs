@@ -11,6 +11,7 @@ from typing import Any
 
 from cffdrs._backend import configured_engine, get_engine, native_fbp_extension, wrap_backend_function
 
+from .common.inputs import OMITTED
 from .python import FBP as PythonFBP
 from .python import fbpMultiprocessArray as _python_multiprocess
 
@@ -112,9 +113,9 @@ class AutoFBP:
 
     def initialize(self, fuel_type=None, wx_date=None, lat=None, long=None, elevation=None,
                    slope=None, aspect=None, ws=None, wd=None, ffmc=None, bui=None,
-                   pc=50, pdf=35, gfl=0.35, gcf=80, d0=None, dj=None, out_request=None,
+                   pc=50, pdf=35, gfl=OMITTED, gcf=OMITTED, d0=None, dj=None, out_request=None,
                    convert_fuel_type_codes=False, percentile_growth=50, fmc=None, *, backend='auto', threads=1,
-                   out_of_range='error'):
+                   out_of_range='error', temp=None, rh=None, cheney_mf_override=None):
         """Initialize with Python's inputs plus a fixed backend and Rust threads.
 
         Auto uses the package default. Under implicit auto, accessing a Python
@@ -165,6 +166,7 @@ class AutoFBP:
         )
         if chosen == 'rust':
             kwargs['threads'] = threads
+        kwargs.update(temp=temp, rh=rh, cheney_mf_override=cheney_mf_override)
         candidate.initialize(**kwargs)
         object.__setattr__(self, '_backend', candidate)
         object.__setattr__(self, '_backend_in_use', chosen)

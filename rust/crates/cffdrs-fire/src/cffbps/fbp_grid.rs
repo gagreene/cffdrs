@@ -54,8 +54,11 @@
 //!     aspect_deg: 180.0.into(),
 //!     pct_conifer: 50.0.into(),
 //!     pct_dead_fir: 35.0.into(),
-//!     grass_fuel_load: 0.35.into(),
-//!     grass_curing: 80.0.into(),
+//!     grass_fuel_load: Some(0.35.into()),
+//!     grass_curing: Some(80.0.into()),
+//!     temp: None,
+//!     rh: None,
+//!     cheney_mf_override: None,
 //!     ws: 20.0.into(),
 //!     wd: 270.0.into(),
 //!     ffmc: 90.0.into(),
@@ -180,7 +183,7 @@ pub enum ParamName {
 
 /// The 13 stored inputs (normalised; never freed). `fuel_type` and the
 /// `d0` / `dj` / `fmc` overrides are held separately.
-const INPUTS: [Field; 13] = [
+const INPUTS: [Field; 16] = [
     Field::Lat,
     Field::Long,
     Field::Elevation,
@@ -194,6 +197,9 @@ const INPUTS: [Field; 13] = [
     Field::Pdf,
     Field::Gfl,
     Field::Gcf,
+    Field::Temp,
+    Field::Rh,
+    Field::CheneyMfOverride,
 ];
 
 /// The six outputs of `calcFMC`.
@@ -334,6 +340,8 @@ impl FbpGrid {
         );
         let dj = self.dj.as_ref().map(|d| d.resolved.as_per_cell());
         let wx_date = self.wx_date;
+        let load = self.optional_input(Field::Gfl);
+        let curing = self.optional_input(Field::Gcf);
         fill_chunks(self.n, threads, &mut out, |start, len, part| {
             // A stage reads only its declared fields, so one state serves the
             // whole chunk once those are loaded for each cell.
@@ -341,11 +349,24 @@ impl FbpGrid {
             for j in 0..len {
                 let i = start + j;
                 let code = fuel[i];
-                s.set(Field::FuelType, f64::from(code));
-                for (f, p) in &sources {
-                    s.set(*f, p.at(i));
-                }
                 let ft = FuelType::from_code(code);
+                s.set(Field::FuelType, f64::from(code));
+                if ft.is_wheat() {
+                    s.set(
+                        Field::Gfl,
+                        super::normalize::grass_input(Field::Gfl, load.map(|v| v.at(i)), ft),
+                    );
+                }
+                for (f, p) in &sources {
+                    let value = match *f {
+                        Field::Gfl => super::normalize::grass_input(*f, load.map(|v| v.at(i)), ft),
+                        Field::Gcf => {
+                            super::normalize::grass_input(*f, curing.map(|v| v.at(i)), ft)
+                        }
+                        _ => p.at(i),
+                    };
+                    s.set(*f, value);
+                }
                 // Invalid/masked fuels are absent from the Python canopy
                 // lookup loop. Preserve the consumed state at this boundary;
                 // the legacy scalar stage composition remains unchanged.
@@ -417,8 +438,11 @@ impl FbpGrid {
             aspect_deg: self.input(Field::AspectIn),
             pct_conifer: self.input(Field::Pc),
             pct_dead_fir: self.input(Field::Pdf),
-            grass_fuel_load: self.input(Field::Gfl),
-            grass_curing: self.input(Field::Gcf),
+            grass_fuel_load: self.optional_input(Field::Gfl),
+            grass_curing: self.optional_input(Field::Gcf),
+            temp: self.optional_input(Field::Temp),
+            rh: self.optional_input(Field::Rh),
+            cheney_mf_override: self.optional_input(Field::CheneyMfOverride),
             ws: self.input(Field::Ws),
             wd: self.input(Field::WdIn),
             ffmc: self.input(Field::Ffmc),
@@ -433,9 +457,14 @@ impl FbpGrid {
 
     /// A stored input.
     fn input(&self, field: Field) -> PerCell<'_> {
+        self.optional_input(field)
+            .unwrap_or(PerCell::Const(f64::NAN))
+    }
+
+    fn optional_input(&self, field: Field) -> Option<PerCell<'_>> {
         match &self.slots[field.index()] {
-            Slot::Input(v) => v.as_per_cell(),
-            _ => PerCell::Const(f64::NAN),
+            Slot::Input(v) => Some(v.as_per_cell()),
+            _ => None,
         }
     }
 
@@ -509,8 +538,11 @@ impl FbpGrid {
 
     /// Replace a stored input, normalised.
     fn set_input(&mut self, field: Field, values: &OwnedPerCell) {
-        self.slots[field.index()] =
-            Slot::Input(normalized(field, values.as_per_cell(), &self.fuel));
+        self.slots[field.index()] = Slot::Input(if matches!(field, Field::Gfl | Field::Gcf) {
+            values.clone()
+        } else {
+            normalized(field, values.as_per_cell(), &self.fuel)
+        });
     }
 
     /// The routes of [`FbpGrid::set`] and [`FbpGrid::set_const`].
@@ -550,10 +582,38 @@ impl FbpGrid {
                 }
             }
             f => {
+                let mut values = values;
                 if f == Field::Hros {
                     // an injected head ROS has no growth provenance
                     self.slots[Field::HrosGrowthNan.index()] =
                         Slot::Stored(OwnedPerCell::Const(0.0));
+                    if self
+                        .fuel
+                        .iter()
+                        .any(|&code| FuelType::from_code(code).is_wheat())
+                    {
+                        let load = self.optional_input(Field::Gfl);
+                        values = OwnedPerCell::Cells(
+                            self.fuel
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &code)| {
+                                    let ft = FuelType::from_code(code);
+                                    let injected = values.at(i);
+                                    if ft.is_wheat() {
+                                        let load = super::normalize::grass_input(
+                                            Field::Gfl,
+                                            load.map(|v| v.at(i)),
+                                            ft,
+                                        );
+                                        super::wheat::injected_head(load, injected)
+                                    } else {
+                                        injected
+                                    }
+                                })
+                                .collect(),
+                        );
+                    }
                 }
                 if FMC_OUTPUTS.contains(&f) {
                     self.fmc_record = None;
@@ -610,6 +670,97 @@ impl FbpGrid {
         }
     }
 
+    /// Validate replacements together against the prospective fuel, then apply them.
+    ///
+    /// `None` clears an optional wheat weather, grass load or curing input.
+    /// Required inputs must have values. Computed fields use `set`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid field, length, or range. On error the
+    /// grid retains its previous inputs and results.
+    pub fn apply_inputs(
+        &mut self,
+        fuel: Option<&[i32]>,
+        updates: &[(Field, Option<PerCell<'_>>)],
+    ) -> Result<(), GridError> {
+        let codes = fuel.unwrap_or(&self.fuel);
+        if codes.len() != self.n {
+            return Err(GridError::LengthMismatch {
+                name: "fuel_type",
+                expected: self.n,
+                found: codes.len(),
+            });
+        }
+        let reactivate =
+            self.fuel.iter().zip(codes).any(|(old, new)| {
+                !matches!(old, 1..=20 | 30..=32) && matches!(new, 1..=20 | 30..=32)
+            });
+        let mut prepared = Vec::new();
+        for &(field, value) in updates {
+            if !INPUTS.contains(&field) {
+                return Err(GridError::InvalidInputUpdate(field));
+            }
+            if let Some(value) = value {
+                if !value.check_len(self.n) {
+                    return Err(GridError::LengthMismatch {
+                        name: field.name(),
+                        expected: self.n,
+                        found: value.supplied_len(),
+                    });
+                }
+            } else if !matches!(
+                field,
+                Field::Gfl | Field::Gcf | Field::Temp | Field::Rh | Field::CheneyMfOverride
+            ) {
+                return Err(GridError::InvalidInputUpdate(field));
+            }
+        }
+        for field in INPUTS {
+            let replacement = updates.iter().rev().find(|(name, _)| *name == field);
+            if let Some(&(_, value)) = replacement {
+                let adjusted = value
+                    .map(|p| {
+                        super::input_range::check(field, p, codes)
+                            .map(|v| v.unwrap_or_else(|| p.into()))
+                    })
+                    .transpose()
+                    .map_err(GridError::InputRange)?;
+                prepared.push((field, adjusted));
+            } else if reactivate {
+                if let Some(value) = self.optional_input(field) {
+                    if let Some(adjusted) = super::input_range::check(field, value, codes)
+                        .map_err(GridError::InputRange)?
+                    {
+                        prepared.push((field, Some(adjusted)));
+                    }
+                }
+            }
+        }
+        if let Some(codes) = fuel {
+            self.fuel = codes.to_vec();
+            self.fmc_record = None;
+        }
+        for (field, values) in prepared {
+            if let Some(values) = values {
+                self.set_input(field, &values);
+            } else {
+                self.slots[field.index()] = Slot::Never;
+            }
+            match field {
+                Field::Lat => self.bump(FmcInput::Lat),
+                Field::Long => self.bump(FmcInput::Long),
+                Field::Elevation => self.bump(FmcInput::Elevation),
+                Field::WdIn | Field::AspectIn => {
+                    self.slots[Field::Wd.index()] = Slot::Never;
+                    self.slots[Field::Aspect.index()] = Slot::Never;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// How many supplied `dj` override values the resolution for the current
     /// `wx_date` changed by clipping (below 1, or above 365/366; flooring a
     /// fraction and NaN do not count; a constant is one value); 0 without a
@@ -651,6 +802,21 @@ impl FbpGrid {
                     } else {
                         python_non_modeled(field, ft, &FbpInput::new(code, self.wx_date), v)
                     }
+                })
+                .collect());
+        }
+        if matches!(field, Field::Gfl | Field::Gcf) {
+            let values = self.optional_input(field);
+            return Ok(self
+                .fuel
+                .iter()
+                .enumerate()
+                .map(|(i, &code)| {
+                    super::normalize::grass_input(
+                        field,
+                        values.map(|v| v.at(i)),
+                        FuelType::from_code(code),
+                    )
                 })
                 .collect());
         }
@@ -730,14 +896,23 @@ impl FbpGrid {
             (Field::AspectIn, input.aspect_deg),
             (Field::Pc, input.pct_conifer),
             (Field::Pdf, input.pct_dead_fir),
-            (Field::Gfl, input.grass_fuel_load),
-            (Field::Gcf, input.grass_curing),
             (Field::Ws, input.ws),
             (Field::WdIn, input.wd),
             (Field::Ffmc, input.ffmc),
             (Field::Bui, input.bui),
         ] {
             slots[f.index()] = Slot::Input(normalized(f, p, input.fuel_type));
+        }
+        for (field, values) in [
+            (Field::Gfl, input.grass_fuel_load),
+            (Field::Gcf, input.grass_curing),
+            (Field::Temp, input.temp),
+            (Field::Rh, input.rh),
+            (Field::CheneyMfOverride, input.cheney_mf_override),
+        ] {
+            if let Some(values) = values {
+                slots[field.index()] = Slot::Input(values.into());
+            }
         }
         let dj = match (input.dj, resolved) {
             (Some(supplied), Some(resolved)) => Some(DjOverride {
@@ -957,35 +1132,7 @@ impl FbpGrid {
     /// [`GridError::LengthMismatch`] (name `fuel_type`) unless there is one
     /// code per cell.
     pub fn set_fuel(&mut self, codes: &[i32]) -> Result<(), GridError> {
-        if codes.len() != self.n {
-            return Err(GridError::LengthMismatch {
-                name: "fuel_type",
-                expected: self.n,
-                found: codes.len(),
-            });
-        }
-        let mut updates = Vec::new();
-        if self
-            .fuel
-            .iter()
-            .zip(codes)
-            .any(|(old, new)| !(1..=20).contains(old) && (1..=20).contains(new))
-        {
-            for &field in &INPUTS {
-                if let Some(values) = super::input_range::check(field, self.input(field), codes)
-                    .map_err(GridError::InputRange)?
-                {
-                    updates.push((field, values));
-                }
-            }
-        }
-        for (field, values) in updates {
-            self.set_input(field, &values);
-        }
-        self.fuel = codes.to_vec();
-        // the Python values of non-modeled cells depend on the fuel
-        self.fmc_record = None;
-        Ok(())
+        self.apply_inputs(Some(codes), &[])
     }
 
     /// Store an explicit `d0` ([`Field::D0Override`]), `dj`
@@ -1109,7 +1256,7 @@ fn normalized(field: Field, p: PerCell<'_>, fuel: &[i32]) -> OwnedPerCell {
                 .iter()
                 .zip(fuel)
                 .map(|(&v, code)| {
-                    if (1..=20).contains(code) {
+                    if matches!(code, 1..=20 | 30..=32) {
                         normalize_input(field, v)
                     } else {
                         normalize(v)

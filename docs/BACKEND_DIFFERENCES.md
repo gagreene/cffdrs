@@ -30,10 +30,10 @@ uv run --no-sync python tools/compare_backends.py [--markdown]
 Scenarios: every fuel code 1-20 plus invalid codes 0 and 99, each input missing in
 turn, percentile 50 and 90, scalar / array / mixed (array fuel, scalar weather)
 input, and three states (`init`: before any stage; `run`: after `runFBP()`;
-`calcFMC`: after the first four stages). Last run (2026-10-25, tree at
-`51b4c59`; the later commits to `pre_release` change only dependency metadata and
-documentation): 4,356 runs, **no value difference**; the shape,
-container and dtype differences below are the only ones.
+`calcFMC`: after the first four stages). The wheat integration check on
+2026-11-29 compared 4,356 legacy scenarios with **no value difference**.
+`tests/cffbps/test_wheat_fbp.py` checks wheat separately, including mixed
+rasters, staged injections and agreement with the pinned ConPyro fixture.
 
 Run the tool after any change to either backend and compare the table with the one
 below. A new row, or a changed count, is a new difference to triage.

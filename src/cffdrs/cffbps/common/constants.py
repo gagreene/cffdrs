@@ -35,6 +35,9 @@ fbpFTCode_NumToAlpha_LUT: Final[Mapping[int, str]] = MappingProxyType({
     18: 'S3',   # S-3
     19: 'NF',   # NF (non-fuel)
     20: 'WA',   # WA (water)
+    30: 'WHEAT_UNHARVESTED',
+    31: 'WHEAT_HARVESTED',
+    32: 'WHEAT_BALED',
 })
 
 # CFFBPS Fuel Type Alphanumeric->Numeric Code Lookup Table
@@ -59,7 +62,17 @@ fbpFTCode_AlphaToNum_LUT: Final[Mapping[str, int]] = MappingProxyType({
     'S3': 18,   # S-3
     'NF': 19,   # NF (non-fuel)
     'WA': 20,   # WA (water)
+    'WHEAT_UNHARVESTED': 30,
+    'WHEAT_HARVESTED': 31,
+    'WHEAT_BALED': 32,
 })
+
+WHEAT_CONSUMED_LOADS: Final[Mapping[int, float]] = MappingProxyType({30: .53, 31: .39, 32: .32})
+WHEAT_CODES: Final[tuple[int, ...]] = tuple(WHEAT_CONSUMED_LOADS)
+WHEAT_MISSING_OUTPUTS: Final[tuple[str, ...]] = (
+    'a', 'b', 'c', 'q', 'bui0', 'be_max', 'be', 'rsz', 'rsf', 'isf', 'rsi', 'brsi',
+    'isi', 'bisi', 'fW', 'bfw', 'wse1', 'wse2', 'wse', 'wsx', 'wsy', 'ffc', 'wfc',
+)
 
 # List of valid CFFBPS output parameters
 valid_outputs: Final[tuple[str, ...]] = (
@@ -77,10 +90,10 @@ cfcVarList: Final[tuple[str, ...]] = ('cfb', 'cfl')
 cfiVarList: Final[tuple[str, ...]] = ('cros', 'cfc')
 
 # List of open fuel type codes
-open_fuel_types: Final[tuple[int, ...]] = (1, 7, 9, 14, 15, 16, 17, 18)
+open_fuel_types: Final[tuple[int, ...]] = (1, 7, 9, 14, 15, 16, 17, 18, *WHEAT_CODES)
 
 # List of non-crowning fuel type codes
-non_crowning_fuels: Final[tuple[int, ...]] = (8, 9, 14, 15, 16, 17, 18)
+non_crowning_fuels: Final[tuple[int, ...]] = (8, 9, 14, 15, 16, 17, 18, *WHEAT_CODES)
 
 # CFFBPS Canopy Base Height & Canopy Fuel Load Lookup Table (cbh, cfl, ht)
 fbpCBH_CFL_HT_LUT: Final[Mapping[int, tuple[float | None, float | None, float | None]]] = MappingProxyType({
@@ -104,6 +117,9 @@ fbpCBH_CFL_HT_LUT: Final[Mapping[int, tuple[float | None, float | None, float | 
     18: (0, 0, 0),
     19: (None, None, None),
     20: (None, None, None),
+    30: (0, 0, 0),
+    31: (0, 0, 0),
+    32: (0, 0, 0),
 })
 
 # CFFBPS Surface Fire Rate of Spread Parameters (a, b, c, q, BUI0, be_max)

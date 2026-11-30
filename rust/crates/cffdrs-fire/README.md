@@ -16,7 +16,7 @@ namespaces. Earlier FBP imports such as `cffdrs_fire::fbp` remain available.
 
 ```toml
 [dependencies]
-cffdrs-fire = "0.5"
+cffdrs-fire = "0.6"
 ```
 
 ## Weather indices and fire behaviour
@@ -54,6 +54,22 @@ Use `cffdrs_fire::cffbps::fbp::try_run(&input)` for checked caller inputs. It
 reports the input name, allowed bounds, invalid count and sample values.
 Grid creation and input updates also check ranges. The existing infallible
 `run(&input)` is available for prepared scalar inputs.
+
+Version 0.6 adds the three ConPyro wheat fuels. For codes 30 (unharvested),
+31 (harvested) and 32 (baled), supply `temp` (°C) and `rh` (%) or
+`cheney_mf_override` (measured standing dead-fuel moisture in %). These
+are optional fields on `FbpInput` and `GridInput`. Where neither measurement
+nor AM60 weather is available, wheat spread that depends on moisture is NaN.
+On hills these fuels use O-1b, O-1a, and O-1a equivalent-wind reference curves
+respectively, following the ConPyro terrain extension.
+
+When migrating struct literals, initialize the new fields to `None` where
+unused and wrap previously supplied grass load and curing in `Some(...)`.
+`None` selects the fuel-specific defaults. These are 0.35 kg/m² and 80%
+for legacy fuels and 0.53/0.39/0.32 kg/m² and 100% for wheat. Use
+`FbpGrid::apply_inputs` to validate a fuel change and its companion inputs as
+one transaction. For a standalone `CellState`, construct a new state from a
+changed `FbpInput` to re-resolve omitted defaults.
 
 ```rust
 use cffdrs_fire::fbp::{run, FbpInput};
@@ -95,8 +111,11 @@ let input = GridInput {
     aspect_deg: 180.0.into(),
     pct_conifer: 0.0.into(),
     pct_dead_fir: 0.0.into(),
-    grass_fuel_load: 0.0.into(),
-    grass_curing: 0.0.into(),
+    grass_fuel_load: Some(0.0.into()),
+    grass_curing: Some(0.0.into()),
+    temp: None,
+    rh: None,
+    cheney_mf_override: None,
     ws: 20.0.into(),
     wd: 270.0.into(),
     ffmc: 90.0.into(),
