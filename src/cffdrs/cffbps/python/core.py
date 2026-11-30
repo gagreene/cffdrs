@@ -86,6 +86,9 @@ class FBP:
     def __init__(self):
         # The inputs as given (before the fuel mask); the model uses them with the fuel mask applied
         self._raw = {}
+        self._fuel_snapshot = None
+        self._hidden_fuel_codes = None
+        self._running_fbp = False
         self._wheat_cells = None
         self._wheat_warned = set()
         self.fuel_type = None
@@ -235,13 +238,23 @@ class FBP:
         if name == 'fuel_type' and getattr(self, 'initialized', False):
             self._update_inputs({name: value})
         else:
-            if name == 'hros' and self._wheat_cells is not None and self.initialized:
-                load, _, _ = self._wheat_load_curing()
-                selected = self._wheat_cells
-                proposed = mask.masked_invalid(mask.asarray(value, dtype=float))
-                head = mask.where(load == 0, 0., mask.masked_where(proposed < 0, proposed))
-                value = mask.where(selected, head, value)
+            if name == 'hros' and getattr(self, 'initialized', False):
+                self._sync_fuel_type()
+                if self._wheat_cells is not None:
+                    load, _, _ = self._wheat_load_curing()
+                    selected = self._wheat_cells
+                    proposed = mask.masked_invalid(mask.asarray(value, dtype=float))
+                    head = mask.where(load == 0, 0., mask.masked_where(proposed < 0, proposed))
+                    value = mask.where(selected, head, value)
             object.__setattr__(self, name, value)
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        if '_fuel_snapshot' not in state:
+            self._fuel_snapshot = None if self.fuel_type is None else self.fuel_type.copy()
+        if '_hidden_fuel_codes' not in state:
+            self._hidden_fuel_codes = None
+        self._running_fbp = False
 
     def _bind_templates(self) -> None:
         """
@@ -373,6 +386,11 @@ class FBP:
             return value
         return inputs.apply_fuel_mask(value, inputs.fuel_mask_of(self.fuel_type))
 
+    def _fuel_was_edited(self):
+        current, checked = self.fuel_type, self._fuel_snapshot
+        return not (np.array_equal(mask.getmask(current), mask.getmask(checked))
+                    and np.array_equal(current.filled(0), checked.filled(0)))
+
     def _preserve_grass_edits(self, updates):
         """Capture writes to the effective grass arrays while keeping other defaults."""
         raw = self._raw.copy()
@@ -404,10 +422,71 @@ class FBP:
                 legacy = mask.where(mask.getmaskarray(edits), legacy, replacement)
             values[name] = legacy
         if self._wheat_cells is not None:
-            load, curing, _ = inputs.wheat_load_curing(self.fuel_type, raw, self.ref_array.shape)
+            load, curing, _ = inputs.wheat_load_curing(self._fuel_snapshot, raw, self.ref_array.shape)
             for name, value in (('gfl', load), ('gcf', curing)):
                 values[name] = mask.where(self._wheat_cells, value, values[name])
         return values
+
+    def _run_fbp_stages(self) -> list:
+        # Check output requests values
+        if self.out_request is None:
+            # Set default output requests if none provided
+            self.out_request = ['hros', 'hfi', 'fire_type']
+        else:
+            unknown = [var for var in self.out_request if var not in constants.valid_outputs]
+            if unknown:
+                raise ValueError(
+                    f'Unknown out_request value(s): {unknown}. '
+                    f'Valid values are: {sorted(constants.valid_outputs)}'
+                )
+
+        # ### Model fire behavior with CFFBPS
+        # Invert wind direction and aspect
+        self.invertWindAspect()
+        # Calculate slope factor
+        self.calcSF()
+        # Calculate zero slope & zero wind ISI
+        self.calcISZ()
+        # Calculate foliar moisture content
+        self.calcFMC()
+        # Calculate ISI, RSI, and BE
+        self.calcISI_RSI_BE()
+        # Calculate ROS
+        self.calcROS()
+        # Calculate surface fuel consumption
+        self.calcSFC()
+        # Calculate canopy base height and canopy fuel load
+        self.getCBH_CFL()
+        # Calculate critical surface fire intensity
+        self.calcCSFI()
+        # Calculate critical surface fire rate of spread
+        self.calcRSO()
+        # Calculate temporary C6 CFB/CFC, then deterministic C6 crown and blended heading ROS
+        self.calcC6BlendCFB()
+        self.calcC6BlendCFC()
+        self.calcC6CROS()
+        self.calcC6HROS()
+        # Calculate directional CFB values used to select percentile-growth regimes
+        self.calcPercentileCFB()
+        # Calculate ROS percentile growth
+        self.calcRosPercentileGrowth()
+        # Recalculate final directional CFB from percentile-adjusted ROS
+        self.calcCFB()
+        # Calculate acceleration parameter
+        self.calcAccelParam()
+        # Calculate fire type
+        self.calcFireType()
+        # Calculate crown fuel consumed
+        self.calcCFC()
+        # Calculate total fuel consumption
+        self.calcTFC()
+        # Calculate head fire intensity
+        self.calcHFI()
+        # Calculate fire intensity class
+        self.calcFireIntensityClass()
+
+        # Return requested values
+        return self.getParams(self.out_request)
 
     def _set_prepared_override(self, name, raw, supplied):
         self._raw[name] = raw
@@ -419,6 +498,21 @@ class FBP:
             self._fmc_supplied, self._fmc_res = supplied, None
             self._derive_fme_from_the_override()
 
+    def _sync_fuel_type(self) -> bool:
+        """Revalidate writes through the mutable Python fuel array before using cached inputs."""
+        if not self.initialized or self._running_fbp or not self._fuel_was_edited():
+            return False
+        try:
+            self._update_inputs({'fuel_type': self.fuel_type}, in_place_fuel=True)
+        except (ValueError, inputs.InputRangeWarning, inputs.WheatInputWarning):
+            checked = self._fuel_snapshot
+            self.fuel_type.data[...] = checked.data
+            if self._hidden_fuel_codes is not None:
+                self.fuel_type.data[checked.mask] = self._hidden_fuel_codes
+            self.fuel_type.mask = checked.mask
+            raise
+        return True
+
     def _sync_wheat_grass(self, names):
         if not names:
             return
@@ -426,14 +520,17 @@ class FBP:
             if name in names:
                 setattr(self, '_' + name, values)
 
-    def _update_inputs(self, updates, overrides=None, *, head_injection=None):
+    def _update_inputs(self, updates, overrides=None, *, head_injection=None, in_place_fuel=False):
         """Preflight inputs and overrides together, then return the supplied overrides for their setters."""
         overrides = {} if overrides is None else overrides
+        if 'fuel_type' not in updates and self._fuel_was_edited():
+            updates = {'fuel_type': self.fuel_type, **updates}
+            in_place_fuel = True
         raw = self._preserve_grass_edits(updates)
         shape = self.ref_array.shape if self.return_array else ()
         prepared = inputs.prepare_input_updates(
-            updates, raw, self.fuel_type, shape=shape,
-            range_policy=getattr(self, '_range_policy', 'error'), convert_fuel_type_codes=self.convert_fuel_type_codes)
+            updates, raw, self._fuel_snapshot, shape=shape, range_policy=self._range_policy,
+            convert_fuel_type_codes=self.convert_fuel_type_codes and not in_place_fuel)
         prepared_overrides = inputs.prepare_override_updates(
             overrides, self._raw, prepared.fuel_mask, refresh=prepared.refresh_overrides)
         inputs.warn_input_range_clips(prepared.range_clips)
@@ -446,7 +543,15 @@ class FBP:
         inputs.warn_wheat_inputs(next_fuel, next_raw, self.ref_array.shape)
         if prepared.fuel is not None:
             fuel, self.ftypes = prepared.fuel
-            object.__setattr__(self, 'fuel_type', fuel)
+            if in_place_fuel:
+                # Keep the payload under temporary masks, including if a later edit is rejected.
+                np.copyto(self.fuel_type.data, fuel.data, where=~mask.getmaskarray(fuel))
+                self.fuel_type.mask = fuel.mask
+                self._hidden_fuel_codes = self.fuel_type.data[fuel.mask] if mask.is_masked(fuel) else None
+            else:
+                object.__setattr__(self, 'fuel_type', fuel)
+                self._hidden_fuel_codes = None
+            self._fuel_snapshot = fuel.copy()
             cells = inputs.wheat_selection(fuel)
             self._wheat_cells = np.broadcast_to(cells, self.ref_array.shape) if cells.any() else None
         self._raw = next_raw
@@ -468,6 +573,7 @@ class FBP:
         return prepared_overrides
 
     def _warn_wheat_stage(self, name):
+        self._sync_fuel_type()
         if self._wheat_cells is None:
             return
         checks = inputs.WHEAT_STAGE_CHECKS[name]
@@ -506,8 +612,9 @@ class FBP:
 
         :return: None
         """
+        self._sync_fuel_type()
         self.accel_param = growth_eq.calc_accel_param(
-            fuel_type=self.fuel_type, ftypes=self.ftypes,
+            fuel_type=self._fuel_snapshot, ftypes=self.ftypes,
             open_fuel_types=self.open_fuel_types,
             cfb=self.cfb, accel_param=self.accel_param,
         )
@@ -515,31 +622,35 @@ class FBP:
 
     def calcC6BlendCFB(self) -> None:
         """Calculate the temporary SROS-derived CFB used by the deterministic C6 blend."""
+        self._sync_fuel_type()
         self.c6_blend_cfb = crown_eq.calc_c6_blend_cfb(
-            fuel_type=self.fuel_type, sros=self.sros, rso=self.rso,
+            fuel_type=self._fuel_snapshot, sros=self.sros, rso=self.rso,
         )
         return
 
     def calcC6BlendCFC(self) -> None:
         """Calculate temporary CFC from C6 blend CFB for CROS activation."""
+        self._sync_fuel_type()
         self.c6_blend_cfc = consumption_eq.calc_cfc(
-            fuel_type=self.fuel_type, cfb=self.c6_blend_cfb,
+            fuel_type=self._fuel_snapshot, cfb=self.c6_blend_cfb,
             cfl=self.cfl, pc=self.pc, pdf=self.pdf,
         )
         return
 
     def calcC6CROS(self) -> None:
         """Calculate C6 crown-fire rate of spread."""
+        self._sync_fuel_type()
         self.cros = ros_eq.calc_c6_cros(
-            fuel_type=self.fuel_type, cfc=self.c6_blend_cfc,
+            fuel_type=self._fuel_snapshot, cfc=self.c6_blend_cfc,
             isi=self.isi, fme=self.fme, cros=self.cros,
         )
         return
 
     def calcC6HROS(self) -> None:
         """Blend C6 surface and crown ROS into deterministic heading ROS."""
+        self._sync_fuel_type()
         self.hros = ros_eq.calc_c6_hros(
-            fuel_type=self.fuel_type, sros=self.sros, cros=self.cros,
+            fuel_type=self._fuel_snapshot, sros=self.sros, cros=self.cros,
             c6_blend_cfb=self.c6_blend_cfb, hros=self.hros,
         )
         return
@@ -551,13 +662,14 @@ class FBP:
         retained as directionally consistent facade state; no current downstream
         equation consumes it.
         """
+        self._sync_fuel_type()
         self.cfb = crown_eq.calc_cfb(
-            fuel_type=self.fuel_type, ftypes=self.ftypes,
+            fuel_type=self._fuel_snapshot, ftypes=self.ftypes,
             non_crowning_fuels=self.non_crowning_fuels,
             rso=self.rso, ros=self.hros,
         )
         self.bros_cfb = crown_eq.calc_cfb(
-            fuel_type=self.fuel_type, ftypes=self.ftypes,
+            fuel_type=self._fuel_snapshot, ftypes=self.ftypes,
             non_crowning_fuels=self.non_crowning_fuels,
             rso=self.rso, ros=self.bros,
         )
@@ -569,8 +681,9 @@ class FBP:
 
         :return: None
         """
+        self._sync_fuel_type()
         self.cfc = consumption_eq.calc_cfc(
-            fuel_type=self.fuel_type, cfb=self.cfb, cfl=self.cfl, pc=self.pc, pdf=self.pdf,
+            fuel_type=self._fuel_snapshot, cfb=self.cfb, cfl=self.cfl, pc=self.pc, pdf=self.pdf,
         )
         return
 
@@ -580,7 +693,8 @@ class FBP:
 
         :return: None
         """
-        self.csfi = crown_eq.calc_csfi(fuel_type=self.fuel_type, cbh=self.cbh, fmc=self.fmc)
+        self._sync_fuel_type()
+        self.csfi = crown_eq.calc_csfi(fuel_type=self._fuel_snapshot, cbh=self.cbh, fmc=self.fmc)
         return
 
     def calcFireIntensityClass(self) -> None:
@@ -589,6 +703,7 @@ class FBP:
 
         :return: None
         """
+        self._sync_fuel_type()
         self.fi_class = behavior_eq.calc_fire_intensity_class(hfi=self.hfi)
         if self._wheat_cells is not None:
             fi_class = mask.filled(self.fi_class, -99)
@@ -601,7 +716,8 @@ class FBP:
 
         :return: None
         """
-        self.fire_type = behavior_eq.calc_fire_type(fuel_type=self.fuel_type, cfb=self.cfb)
+        self._sync_fuel_type()
+        self.fire_type = behavior_eq.calc_fire_type(fuel_type=self._fuel_snapshot, cfb=self.cfb)
         if self._wheat_cells is not None:
             positive = mask.filled(np.isfinite(self.hros) & (self.hros > 0), False)
             self.fire_type = mask.where(self._wheat_cells, positive.astype(int), self.fire_type)
@@ -621,6 +737,7 @@ class FBP:
         """
         given = dict(d0=d0, dj=dj, fmc=fmc, lat=lat, long=long, elevation=elevation, wx_date=wx_date)
         self.setParams({name: value for name, value in given.items() if value is not None})
+        self._sync_fuel_type()
 
         # Results always reflect the current inputs: an identical repeat call reuses the previous
         # result, found by an exact fingerprint of every input (content, mask, dtype and shape).
@@ -664,7 +781,7 @@ class FBP:
         """
         self._warn_wheat_stage('calcISI_RSI_BE')
         result = sw_eq.calc_isi_rsi_be(
-            fuel_type=self.fuel_type, ros_params=self.rosParams, gcf=self.gcf,
+            fuel_type=self._fuel_snapshot, ros_params=self.rosParams, gcf=self.gcf,
             isz=self.isz, sf=self.sf, pc=self.pc, pdf=self.pdf, bui=self.bui,
             fF=self.fF, wd=self.wd, aspect=self.aspect, ws=self.ws,
             ref_array=self.ref_array, slope=self._effective_slope(),
@@ -676,7 +793,7 @@ class FBP:
             _, curing, _ = self._wheat_load_curing()
             cells = self._wheat_cells
             shape = cells.shape
-            fuel = np.broadcast_to(self.fuel_type.data, shape)[cells]
+            fuel = np.broadcast_to(self._fuel_snapshot.data, shape)[cells]
             def selected(value):
                 data = mask.asarray(value, dtype=float).filled(np.nan)
                 return np.broadcast_to(data, shape)[cells]
@@ -700,18 +817,20 @@ class FBP:
         Function to calculate the initial spread index with no wind/no slope effects
         :return: None
         """
+        self._sync_fuel_type()
         self.m, self.fF, self.isz = sw_eq.calc_isz(self.ffmc)
         return
 
     def calcPercentileCFB(self) -> None:
         """Calculate directional CFB values used only to select percentile regimes."""
+        self._sync_fuel_type()
         self.percentile_cfb = crown_eq.calc_cfb(
-            fuel_type=self.fuel_type, ftypes=self.ftypes,
+            fuel_type=self._fuel_snapshot, ftypes=self.ftypes,
             non_crowning_fuels=self.non_crowning_fuels,
             rso=self.rso, ros=self.hros,
         )
         self.percentile_bros_cfb = crown_eq.calc_cfb(
-            fuel_type=self.fuel_type, ftypes=self.ftypes,
+            fuel_type=self._fuel_snapshot, ftypes=self.ftypes,
             non_crowning_fuels=self.non_crowning_fuels,
             rso=self.rso, ros=self.bros,
         )
@@ -728,13 +847,13 @@ class FBP:
         self._warn_wheat_stage('calcROS')
         self.hros, self.bros, self.sros = ros_eq.calc_ros(
             rsi=self.rsi, brsi=self.brsi, be=self.be,
-            fuel_type=self.fuel_type, bui=self.bui, sros=self.sros,
+            fuel_type=self._fuel_snapshot, bui=self.bui, sros=self.sros,
         )
         if self._wheat_cells is not None:
             cells = self._wheat_cells
             shape = cells.shape
             load, curing, _ = self._wheat_load_curing()
-            fuel = np.broadcast_to(self.fuel_type.data, shape)[cells]
+            fuel = np.broadcast_to(self._fuel_snapshot.data, shape)[cells]
             speed = self.wsv[cells]
             moisture = np.broadcast_to(self._wheat_moisture().filled(np.nan), shape)[cells]
             curing = np.broadcast_to(mask.asarray(curing, dtype=float).filled(np.nan), shape)[cells]
@@ -756,8 +875,9 @@ class FBP:
 
         :return: None
         """
+        self._sync_fuel_type()
         self.hros, self.bros = growth_eq.calc_ros_percentile_growth(
-            percentile_growth=self.percentile_growth, fuel_type=self.fuel_type,
+            percentile_growth=self.percentile_growth, fuel_type=self._fuel_snapshot,
             hros_cfb=self.percentile_cfb, bros_cfb=self.percentile_bros_cfb, wsv=self.wsv,
             hros=self.hros, bros=self.bros,
         )
@@ -769,6 +889,7 @@ class FBP:
 
         :return: None
         """
+        self._sync_fuel_type()
         self.rso = crown_eq.calc_rso(sfc=self.sfc, csfi=self.csfi)
         if self._wheat_cells is not None:
             self.rso = mask.where(self._wheat_cells, 0., self.rso)
@@ -779,6 +900,7 @@ class FBP:
         Function to calculate the slope factor
         :return: None
         """
+        self._sync_fuel_type()
         self.sf = sw_eq.calc_sf(self._effective_slope())
         return
 
@@ -790,7 +912,7 @@ class FBP:
         """
         self._warn_wheat_stage('calcSFC')
         self.ffc, self.wfc, self.sfc = consumption_eq.calc_sfc(
-            fuel_type=self.fuel_type, ffmc=self.ffmc, bui=self.bui,
+            fuel_type=self._fuel_snapshot, ffmc=self.ffmc, bui=self.bui,
             pc=self.pc, gfl=self.gfl, ref_array=self.ref_array,
         )
         if self._wheat_cells is not None:
@@ -858,8 +980,9 @@ class FBP:
         :param cfl: A specific cfl value to use instead of the default (only for C6 fuel types)
         :return: None
         """
+        self._sync_fuel_type()
         self.cbh, self.cfl = crown_eq.calc_cbh_cfl(
-            fuel_type=self.fuel_type, cbh=self.cbh, cfl=self.cfl,
+            fuel_type=self._fuel_snapshot, cbh=self.cbh, cfl=self.cfl,
             cbh_cfl_ht_lut=self.fbpCBH_CFL_HT_LUT,
             ftype=ftype, cbh_override=cbh, cfl_override=cfl,
         )
@@ -872,6 +995,9 @@ class FBP:
         :param out_request: List of requested FBP parameters.
         :return: List of requested outputs.
         """
+        fuel = self.fuel_type
+        if 'fuel_type' in out_request and mask.is_masked(fuel):
+            fuel = mask.array(fuel.filled(0), mask=fuel.mask, copy=False)
         # Dictionary of CFFBPS parameters
         fbp_params = {
             # Default output variables
@@ -880,7 +1006,7 @@ class FBP:
             'hfi': self.hfi,  # Head fire intensity (kW/m)
 
             # Fuel type variables
-            'fuel_type': self.fuel_type,  # Fuel type codes
+            'fuel_type': fuel,  # Fuel type codes
 
             # Weather variables
             'ws': self.ws,  # Observed wind speed (km/h)
@@ -1179,6 +1305,8 @@ class FBP:
             else:
                 object.__setattr__(self, key, value)
         self._raw = dict(prepared.raw)
+        self._fuel_snapshot = self.fuel_type.copy()
+        self._hidden_fuel_codes = None
         for name in inputs.WHEAT_WEATHER:
             setattr(self, '_' + name, self._raw[name])
         cells = inputs.wheat_selection(self.fuel_type)
@@ -1206,6 +1334,7 @@ class FBP:
         Function to invert/flip wind direction and aspect by 180 degrees
         :return: None
         """
+        self._sync_fuel_type()
         aspect = self._aspect_in
         flat = mask.filled(aspect == -1, False)
         if np.any(flat):
@@ -1224,6 +1353,7 @@ class FBP:
         """
         if not self.initialized:
             raise ValueError('FBP class must be initialized before running calculations. Call "initialize" first.')
+        self._sync_fuel_type()
         self._wd_inv = self._aspect_inv = None
         self._d0_res = self._dj_res = self._fmc_res = None
         self._wheat_warned = set()
@@ -1245,68 +1375,16 @@ class FBP:
         if block is not None:
             self.block = block
 
-        # Start from the initialised inputs: computed and injected results from earlier steps are discarded
-        self.reset()
+        fuel_updated = self._sync_fuel_type()
+        self._running_fbp = True
+        try:
+            self.reset()
+            if fuel_updated:
+                self._wheat_warned.update(inputs.WHEAT_CHECKS)
+            return self._run_fbp_stages()
+        finally:
+            self._running_fbp = False
 
-        # Check output requests values
-        if self.out_request is None:
-            # Set default output requests if none provided
-            self.out_request = ['hros', 'hfi', 'fire_type']
-        else:
-            unknown = [var for var in self.out_request if var not in constants.valid_outputs]
-            if unknown:
-                raise ValueError(
-                    f'Unknown out_request value(s): {unknown}. '
-                    f'Valid values are: {sorted(constants.valid_outputs)}'
-                )
-
-        # ### Model fire behavior with CFFBPS
-        # Invert wind direction and aspect
-        self.invertWindAspect()
-        # Calculate slope factor
-        self.calcSF()
-        # Calculate zero slope & zero wind ISI
-        self.calcISZ()
-        # Calculate foliar moisture content
-        self.calcFMC()
-        # Calculate ISI, RSI, and BE
-        self.calcISI_RSI_BE()
-        # Calculate ROS
-        self.calcROS()
-        # Calculate surface fuel consumption
-        self.calcSFC()
-        # Calculate canopy base height and canopy fuel load
-        self.getCBH_CFL()
-        # Calculate critical surface fire intensity
-        self.calcCSFI()
-        # Calculate critical surface fire rate of spread
-        self.calcRSO()
-        # Calculate temporary C6 CFB/CFC, then deterministic C6 crown and blended heading ROS
-        self.calcC6BlendCFB()
-        self.calcC6BlendCFC()
-        self.calcC6CROS()
-        self.calcC6HROS()
-        # Calculate directional CFB values used to select percentile-growth regimes
-        self.calcPercentileCFB()
-        # Calculate ROS percentile growth
-        self.calcRosPercentileGrowth()
-        # Recalculate final directional CFB from percentile-adjusted ROS
-        self.calcCFB()
-        # Calculate acceleration parameter
-        self.calcAccelParam()
-        # Calculate fire type
-        self.calcFireType()
-        # Calculate crown fuel consumed
-        self.calcCFC()
-        # Calculate total fuel consumption
-        self.calcTFC()
-        # Calculate head fire intensity
-        self.calcHFI()
-        # Calculate fire intensity class
-        self.calcFireIntensityClass()
-
-        # Return requested values
-        return self.getParams(self.out_request)
 
     def set_override(self, name: str, values) -> None:
         """

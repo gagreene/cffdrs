@@ -409,6 +409,8 @@ def prepare_input_updates(updates, raw, current_fuel, *, shape, range_policy, co
     for name in (*MODEL_INPUTS, *WHEAT_WEATHER):
         if name in updates:
             supplied = updates[name]
+            if supplied is None and name in ('gfl', 'gcf'):
+                supplied = NORMALISED_INPUTS[name]
             if name in WHEAT_WEATHER:
                 value = _coerce_wheat_weather(name, supplied)
             elif name in ('ffmc', 'bui') and supplied is None and wheat_selection(
