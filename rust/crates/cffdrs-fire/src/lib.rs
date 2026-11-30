@@ -68,9 +68,12 @@
 //! # Changes in 0.5.1
 //!
 //! The crate adds the Cheney grass and wheat models as fuels 30–32. Grass
-//! curing is `gc` on [`cffbps::fbp::FbpInput`] and
-//! [`cffbps::field::Field::Gc`] in staged calculations. The `gcf` names are
-//! deprecated and scheduled for removal in the next release.
+//! curing can be set with [`cffbps::fbp::FbpInput::set_gc`] or read with
+//! [`cffbps::fbp::FbpInput::gc`]. Use [`cffbps::field::Field::Gc`] in staged
+//! calculations. The original numeric `gcf` field and `Field::Gcf` work with
+//! a deprecation warning and are scheduled for removal in the next release.
+//! [`cffbps::fbp::FbpInputWithOptions`] and [`cffbps::grid::GridInputWithOptions`]
+//! support wheat weather inputs and fuel-specific load and curing defaults.
 //!
 //! # Changes in 0.5.0
 //!

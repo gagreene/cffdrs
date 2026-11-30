@@ -139,6 +139,7 @@ const CASES: [Case; 5] = [
 // ---- override goldens tests ----
 
 #[test]
+#[allow(deprecated)]
 fn override_chain_matches_python_sequence() {
     for (i, case) in CASES.iter().enumerate() {
         let result = run(&FbpInput {
@@ -153,11 +154,8 @@ fn override_chain_matches_python_sequence() {
             bui: case.bui,
             pc: 50.0,
             pdf: 35.0,
-            gfl: Some(0.35),
-            gc: Some(80.0),
-            temp: None,
-            rh: None,
-            cheney_mf_override: None,
+            gfl: 0.35,
+            gcf: 80.0,
             percentile_growth: 50.0,
             d0_override: None,
             dj_override: None,

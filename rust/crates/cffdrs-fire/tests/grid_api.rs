@@ -61,8 +61,8 @@ const PER_CELL_INPUTS: [(&str, Setter); 15] = [
     ("aspect_deg", |i, p| i.aspect_deg = p),
     ("pct_conifer", |i, p| i.pct_conifer = p),
     ("pct_dead_fir", |i, p| i.pct_dead_fir = p),
-    ("grass_fuel_load", |i, p| i.grass_fuel_load = Some(p)),
-    ("grass_curing", |i, p| i.grass_curing = Some(p)),
+    ("grass_fuel_load", |i, p| i.grass_fuel_load = p),
+    ("grass_curing", |i, p| i.grass_curing = p),
     ("ws", |i, p| i.ws = p),
     ("wd", |i, p| i.wd = p),
     ("ffmc", |i, p| i.ffmc = p),
@@ -189,11 +189,8 @@ fn big_fields(b: &Big, threads: usize, non_modeled: NonModeled) -> GridFields {
         aspect_deg: (&c[4]).into(),
         pct_conifer: (&c[5]).into(),
         pct_dead_fir: PerCell::Const(35.0),
-        grass_fuel_load: Some(PerCell::Const(0.35)),
-        grass_curing: Some((&c[6]).into()),
-        temp: None,
-        rh: None,
-        cheney_mf_override: None,
+        grass_fuel_load: PerCell::Const(0.35),
+        grass_curing: (&c[6]).into(),
         ws: (&c[7]).into(),
         wd: (&c[8]).into(),
         ffmc: (&c[9]).into(),
@@ -208,6 +205,7 @@ fn big_fields(b: &Big, threads: usize, non_modeled: NonModeled) -> GridFields {
 }
 
 /// The scalar input of cell `i`; `dj` is the already-resolved override.
+#[allow(deprecated)]
 fn cell(inp: &GridInput<'_>, i: usize, dj: Option<f64>) -> FbpInput {
     FbpInput {
         lat: at(inp.lat, i),
@@ -221,11 +219,8 @@ fn cell(inp: &GridInput<'_>, i: usize, dj: Option<f64>) -> FbpInput {
         bui: at(inp.bui, i),
         pc: at(inp.pct_conifer, i),
         pdf: at(inp.pct_dead_fir, i),
-        gfl: inp.grass_fuel_load.map(|p| at(p, i)),
-        gc: inp.grass_curing.map(|p| at(p, i)),
-        temp: None,
-        rh: None,
-        cheney_mf_override: None,
+        gfl: at(inp.grass_fuel_load, i),
+        gcf: at(inp.grass_curing, i),
         percentile_growth: inp.percentile_growth,
         d0_override: inp.d0.map(|p| at(p, i)),
         dj_override: dj,
@@ -246,11 +241,8 @@ fn input<'a>() -> GridInput<'a> {
         aspect_deg: (&ASPECT).into(),
         pct_conifer: (&PC).into(),
         pct_dead_fir: (&PDF).into(),
-        grass_fuel_load: Some((&GFL).into()),
-        grass_curing: Some((&GC).into()),
-        temp: None,
-        rh: None,
-        cheney_mf_override: None,
+        grass_fuel_load: (&GFL).into(),
+        grass_curing: (&GC).into(),
         ws: (&WS).into(),
         wd: (&WD).into(),
         ffmc: (&FFMC).into(),
@@ -532,7 +524,10 @@ fn input_only_and_internal_fields_are_readable() {
     inp.d0 = Some((&d0).into());
     inp.dj = Some(PerCell::Const(170.6));
     inp.fmc = Some(PerCell::Const(101.5));
-    let extra: Vec<Field> = Field::ALL.into_iter().filter(|f| !f.is_output()).collect();
+    let extra: Vec<Field> = Field::ALL_WITH_WEATHER
+        .into_iter()
+        .filter(|f| !f.is_output())
+        .collect();
     assert_eq!(extra.len(), 25);
     let g = run_grid_fields(&inp, &extra, 1, NonModeled::PythonCompat).expect("valid");
     for i in 0..N {

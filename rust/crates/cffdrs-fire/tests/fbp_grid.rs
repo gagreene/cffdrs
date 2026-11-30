@@ -41,6 +41,7 @@ struct Data {
 
 impl Data {
     /// The scalar input of cell `i`.
+    #[allow(deprecated)]
     fn cell(&self, i: usize, percentile: f64) -> FbpInput {
         let c = &self.cols;
         FbpInput {
@@ -55,11 +56,8 @@ impl Data {
             bui: c[12][i],
             pc: c[5][i],
             pdf: c[6][i],
-            gfl: Some(c[7][i]),
-            gc: Some(c[8][i]),
-            temp: None,
-            rh: None,
-            cheney_mf_override: None,
+            gfl: c[7][i],
+            gcf: c[8][i],
             percentile_growth: percentile,
             d0_override: None,
             dj_override: None,
@@ -84,11 +82,8 @@ impl Data {
             aspect_deg: (&c[4]).into(),
             pct_conifer: (&c[5]).into(),
             pct_dead_fir: (&c[6]).into(),
-            grass_fuel_load: Some((&c[7]).into()),
-            grass_curing: Some((&c[8]).into()),
-            temp: None,
-            rh: None,
-            cheney_mf_override: None,
+            grass_fuel_load: (&c[7]).into(),
+            grass_curing: (&c[8]).into(),
             ws: (&c[9]).into(),
             wd: (&c[10]).into(),
             ffmc: (&c[11]).into(),

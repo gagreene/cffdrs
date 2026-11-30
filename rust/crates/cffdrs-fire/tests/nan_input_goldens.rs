@@ -8,6 +8,7 @@
 
 use cffdrs_fire::fbp::{run, FbpInput};
 
+#[allow(deprecated)]
 fn base() -> FbpInput {
     FbpInput {
         lat: 55.0,
@@ -21,11 +22,8 @@ fn base() -> FbpInput {
         bui: 76.0,
         pc: 50.0,
         pdf: 35.0,
-        gfl: Some(0.35),
-        gc: Some(80.0),
-        temp: None,
-        rh: None,
-        cheney_mf_override: None,
+        gfl: 0.35,
+        gcf: 80.0,
         percentile_growth: 50.0,
         d0_override: None,
         dj_override: None,
@@ -46,7 +44,7 @@ fn nan_gc_propagates_for_grass_fuels() {
     // arrives masked and stays masked.
     let mut input = base();
     input.fuel_type = 14;
-    input.gc = Some(f64::NAN);
+    input.set_gc(f64::NAN);
     let r = run(&input);
     assert!(
         r.hros.is_nan(),

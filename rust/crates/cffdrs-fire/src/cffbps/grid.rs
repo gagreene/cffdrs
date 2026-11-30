@@ -2,7 +2,7 @@
 //! weather step, producing any of the per-cell fields ([`run_grid_fields`]) or
 //! the behaviour grids a fire-growth engine consumes ([`run_grid`]).
 
-use super::fbp::{run, FbpInput, FbpResult};
+use super::fbp::{run_with_options, FbpInputWithOptions, FbpResult};
 use super::field::Field;
 use super::foliar_moisture::{is_leap_year, is_valid_wx_date};
 use super::fuel::FuelType;
@@ -147,15 +147,75 @@ impl From<PerCell<'_>> for OwnedPerCell {
 ///
 /// Missing values are never defaulted here: a NaN `pct_dead_fir` or
 /// `grass_fuel_load` (even a NaN `Const`) is a missing input in every cell.
-/// The Python package replaces a NaN *scalar* `pdf` / `gfl` / `pc` / `gc` by
+/// The Python package replaces a NaN *scalar* `pdf` / `gfl` / `pc` / `gcf` by
 /// its default (35 / 0.35 / 50 / 80) in `initialize`; callers that mirror it
 /// apply those defaults before building the grid, as the `cffdrs._rust`
 /// binding does.
 ///
 /// Note that `PartialEq` follows `f64`: an input holding NaN is not equal to
 /// itself.
+///
+/// Use [`GridInputWithOptions`] for fuel-specific defaults or wheat weather.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GridInput<'a> {
+    /// Fuel codes per cell: 1..=18 and 30..=32 are modeled, 19 is non-fuel and 20 is water.
+    pub fuel_type: &'a [i32],
+    /// Latitude, decimal degrees (north positive).
+    pub lat: PerCell<'a>,
+    /// Longitude, decimal degrees (west negative); only its magnitude is used.
+    pub long: PerCell<'a>,
+    /// Elevation, metres.
+    pub elevation: PerCell<'a>,
+    /// Ground slope, percent.
+    pub slope_pct: PerCell<'a>,
+    /// Aspect (downhill direction), compass degrees.
+    pub aspect_deg: PerCell<'a>,
+    /// Percent conifer (0-100; used by M-1/M-2).
+    pub pct_conifer: PerCell<'a>,
+    /// Percent dead balsam fir (0-100; used by M-3/M-4). NaN is not defaulted.
+    pub pct_dead_fir: PerCell<'a>,
+    /// Grass fuel load, kg/m^2 (O-1a/O-1b). NaN is not defaulted.
+    pub grass_fuel_load: PerCell<'a>,
+    /// Grass curing factor, percent (0-100; used by O-1a/O-1b).
+    pub grass_curing: PerCell<'a>,
+    /// 10-m open wind speed, km/h.
+    pub ws: PerCell<'a>,
+    /// Wind direction, compass degrees.
+    pub wd: PerCell<'a>,
+    /// Fine Fuel Moisture Code (0-101).
+    pub ffmc: PerCell<'a>,
+    /// Buildup Index (>= 0).
+    pub bui: PerCell<'a>,
+    /// Weather date as `YYYYMMDD`, shared by all cells; must be a real calendar date.
+    pub wx_date: i64,
+    /// Percentile (0-100) of the ROS distribution, not a percent change; 50 is the unadjusted ROS. Values outside (0.001, 99.999) are capped; NaN propagates.
+    pub percentile_growth: f64,
+    /// Explicit date of minimum foliar moisture (`d0`), used as given (no
+    /// range limit); `None` derives it from latitude and elevation. A NaN value
+    /// is a masked override: that cell's `d0`, `nd`, `fmc` and `fme` are NaN. A
+    /// negative value (documented as -1) in a cell asks for that cell to be
+    /// calculated; a constant negative is no override. The same holds for `dj`
+    /// and `fmc`.
+    pub d0: Option<PerCell<'a>>,
+    /// Explicit day of year of the fire (`dj`); `None` derives it from
+    /// `wx_date`. A supplied value is floored and then clipped to 1..365
+    /// (1..366 in a leap year of `wx_date`); infinity is rejected
+    /// ([`GridError::InfiniteDj`]). A NaN value is a masked override: that
+    /// cell's `dj`, `nd`, `fmc` and `fme` are NaN.
+    pub dj: Option<PerCell<'a>>,
+    /// Explicit foliar moisture content (`fmc`, %), used as given (no range
+    /// limit) instead of the derived value; `None` derives it. The `fme`
+    /// follows it. A NaN value is a masked override: that cell's `fmc` and
+    /// `fme` are NaN.
+    pub fmc: Option<PerCell<'a>>,
+}
+
+/// Grid inputs with optional grass and wheat parameters.
+///
+/// Each optional weather or fuel input can be absent, a scalar or a per-cell
+/// slice. The other inputs follow [`GridInput`]'s layout and validation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridInputWithOptions<'a> {
     /// Fuel codes per cell: 1..=18 and 30..=32 are modeled, 19 is non-fuel and 20 is water.
     pub fuel_type: &'a [i32],
     /// Latitude, decimal degrees (north positive).
@@ -214,6 +274,35 @@ pub struct GridInput<'a> {
     pub fmc: Option<PerCell<'a>>,
 }
 
+impl<'a> From<&GridInput<'a>> for GridInputWithOptions<'a> {
+    fn from(input: &GridInput<'a>) -> Self {
+        Self {
+            fuel_type: input.fuel_type,
+            lat: input.lat,
+            long: input.long,
+            elevation: input.elevation,
+            slope_pct: input.slope_pct,
+            aspect_deg: input.aspect_deg,
+            pct_conifer: input.pct_conifer,
+            pct_dead_fir: input.pct_dead_fir,
+            grass_fuel_load: Some(input.grass_fuel_load),
+            grass_curing: Some(input.grass_curing),
+            temp: None,
+            rh: None,
+            cheney_mf_override: None,
+            ws: input.ws,
+            wd: input.wd,
+            ffmc: input.ffmc,
+            bui: input.bui,
+            wx_date: input.wx_date,
+            percentile_growth: input.percentile_growth,
+            d0: input.d0,
+            dj: input.dj,
+            fmc: input.fmc,
+        }
+    }
+}
+
 /// Why a grid run was rejected before any cell was computed (returned by
 /// [`run_grid_fields`] and [`run_grid`]; the type is `#[non_exhaustive]`, so
 /// match with a wildcard arm).
@@ -269,6 +358,15 @@ impl fmt::Display for GridError {
 }
 
 impl std::error::Error for GridError {}
+
+impl GridError {
+    pub(super) fn with_legacy_curing_name(self) -> Self {
+        match self {
+            Self::InputRange(error) => Self::InputRange(error.with_curing_name(Field::Gc.name())),
+            other => other,
+        }
+    }
+}
 
 /// What a grid pass gives a cell whose fuel code is not modeled (19 non-fuel,
 /// 20 water, or an invalid code such as 0, 99 or a negative code).
@@ -359,7 +457,7 @@ const BEHAVIOUR_FIELDS: [Field; 10] = [
     Field::Accel,
 ];
 
-impl GridInput<'_> {
+impl GridInputWithOptions<'_> {
     /// The checks of [`run_grid_fields`], in its documented order; on success
     /// the resolved `dj` override and its clipped count.
     pub(crate) fn validate(&self) -> Result<(Option<OwnedPerCell>, usize), GridError> {
@@ -411,7 +509,7 @@ impl GridInput<'_> {
 /// One validated grid pass: the input, the resolved `dj` override and what to
 /// compute.
 struct Pass<'i, 'a> {
-    input: &'i GridInput<'a>,
+    input: &'i GridInputWithOptions<'a>,
     dj: Option<OwnedPerCell>,
     fields: Vec<Field>,
     /// A requested field is not an output, so cells run stage by stage.
@@ -422,10 +520,9 @@ struct Pass<'i, 'a> {
 impl Pass<'_, '_> {
     /// The scalar input for cell `i`.
     #[inline]
-    #[allow(deprecated)]
-    fn cell(&self, i: usize) -> FbpInput {
+    fn cell(&self, i: usize) -> FbpInputWithOptions {
         let g = self.input;
-        FbpInput {
+        FbpInputWithOptions {
             fuel_type: g.fuel_type[i],
             wx_date: g.wx_date,
             lat: g.lat.at(i),
@@ -441,7 +538,6 @@ impl Pass<'_, '_> {
             pdf: g.pct_dead_fir.at(i),
             gfl: g.grass_fuel_load.map(|v| v.at(i)),
             gc: g.grass_curing.map(|v| v.at(i)),
-            gcf: None,
             temp: g.temp.map(|v| v.at(i)),
             rh: g.rh.map(|v| v.at(i)),
             cheney_mf_override: g.cheney_mf_override.map(|v| v.at(i)),
@@ -460,7 +556,7 @@ impl Pass<'_, '_> {
         // One loop per path keeps the hot fused loop small.
         if self.staged {
             self.fill_with(start, len, part, |cell, fields, out, j| {
-                let mut s = CellState::from_input(cell);
+                let mut s = CellState::from_input_with_options(cell);
                 for stage in Stage::ALL {
                     s.apply(stage);
                 }
@@ -472,7 +568,7 @@ impl Pass<'_, '_> {
             // The engine's ten fields with a fixed layout: after inlining `run`
             // the compiler skips work no stored field needs (measured faster).
             self.fill_with(start, len, part, |cell, _, out, j| {
-                let r = run(cell);
+                let r = run_with_options(cell);
                 let values = [
                     r.hros, r.bros, r.raz, r.wsv, r.hfi, r.rso, r.sros, r.sfc, r.fmc, r.accel,
                 ];
@@ -482,7 +578,7 @@ impl Pass<'_, '_> {
             });
         } else {
             self.fill_with(start, len, part, |cell, fields, out, j| {
-                let r = run(cell);
+                let r = run_with_options(cell);
                 for (o, &f) in out.iter_mut().zip(fields) {
                     // Python's masked C6 activation condition stays masked even
                     // when ISI and FME are finite. Preserve the legacy scalar
@@ -509,7 +605,7 @@ impl Pass<'_, '_> {
         start: usize,
         len: usize,
         part: &mut [&mut [f64]],
-        compute: impl Fn(&FbpInput, &[Field], &mut [&mut [f64]], usize),
+        compute: impl Fn(&FbpInputWithOptions, &[Field], &mut [&mut [f64]], usize),
     ) {
         for j in 0..len {
             let i = start + j;
@@ -667,7 +763,12 @@ pub(crate) fn fill_chunks(
 /// codes and differ from invalid codes, which the fuel validation masks (and
 /// exports as code 0). Input-only and internal fields keep `computed`.
 #[allow(clippy::match_same_arms)] // one arm per rule of the table, kept apart on purpose
-pub(crate) fn python_non_modeled(f: Field, ft: FuelType, cell: &FbpInput, computed: f64) -> f64 {
+pub(crate) fn python_non_modeled(
+    f: Field,
+    ft: FuelType,
+    cell: &FbpInputWithOptions,
+    computed: f64,
+) -> f64 {
     const NAN: f64 = f64::NAN;
     // NaN where any of `inputs` is missing, else `value`
     let unless_missing = |inputs: &[f64], value: f64| {
@@ -822,7 +923,7 @@ pub(crate) fn resolve_dj(
 }
 
 pub(crate) fn run_checked_fields(
-    input: &GridInput<'_>,
+    input: &GridInputWithOptions<'_>,
     fields: &[Field],
     threads: usize,
     non_modeled: NonModeled,
@@ -883,11 +984,8 @@ pub(crate) fn run_checked_fields(
 ///     aspect_deg: (&[180.0, 0.0]).into(),
 ///     pct_conifer: 0.0.into(),
 ///     pct_dead_fir: 0.0.into(),
-///     grass_fuel_load: Some(0.0.into()),
-///     grass_curing: Some(0.0.into()),
-///     temp: None,
-///     rh: None,
-///     cheney_mf_override: None,
+///     grass_fuel_load: 0.0.into(),
+///     grass_curing: 0.0.into(),
 ///     ws: 20.0.into(),
 ///     wd: 270.0.into(),
 ///     ffmc: 90.0.into(),
@@ -952,11 +1050,8 @@ pub fn run_grid(input: &GridInput<'_>) -> Result<BehaviourGrids, GridError> {
 ///     aspect_deg: 180.0.into(),
 ///     pct_conifer: 0.0.into(),
 ///     pct_dead_fir: 0.0.into(),
-///     grass_fuel_load: Some(0.0.into()),
-///     grass_curing: Some(0.0.into()),
-///     temp: None,
-///     rh: None,
-///     cheney_mf_override: None,
+///     grass_fuel_load: 0.0.into(),
+///     grass_curing: 0.0.into(),
 ///     ws: 20.0.into(),
 ///     wd: 270.0.into(),
 ///     ffmc: 90.0.into(),
@@ -981,6 +1076,22 @@ pub fn run_grid_fields(
     threads: usize,
     non_modeled: NonModeled,
 ) -> Result<GridFields, GridError> {
+    run_grid_fields_with_options(&input.into(), fields, threads, non_modeled)
+        .map_err(GridError::with_legacy_curing_name)
+}
+
+/// Run a grid with optional wheat inputs and return the requested fields.
+///
+/// # Errors
+///
+/// The same validation as [`run_grid_fields`], including the lengths of the
+/// optional weather inputs.
+pub fn run_grid_fields_with_options(
+    input: &GridInputWithOptions<'_>,
+    fields: &[Field],
+    threads: usize,
+    non_modeled: NonModeled,
+) -> Result<GridFields, GridError> {
     let resolved = input.validate()?;
     let mut corrections = Vec::new();
     let checked =
@@ -992,6 +1103,37 @@ pub fn run_grid_fields(
         non_modeled,
         resolved,
     ))
+}
+
+/// Run a grid with optional wheat inputs and the standard behavior outputs.
+/// Threading is controlled as in [`run_grid_with_threads`].
+///
+/// # Errors
+///
+/// The same validation as [`run_grid_fields_with_options`].
+///
+/// # Panics
+///
+/// Panics only if a worker thread panics.
+pub fn run_grid_with_options(
+    input: &GridInputWithOptions<'_>,
+    threads: usize,
+) -> Result<BehaviourGrids, GridError> {
+    let out = run_grid_fields_with_options(input, &BEHAVIOUR_FIELDS, threads, NonModeled::Nan)?;
+    let mut values = out.fields.into_iter().map(|(_, v)| v);
+    let mut next = || values.next().unwrap_or_default();
+    Ok(BehaviourGrids {
+        hros: next(),
+        bros: next(),
+        raz: next(),
+        wsv: next(),
+        hfi: next(),
+        rso: next(),
+        sros: next(),
+        sfc: next(),
+        fmc: next(),
+        accel: next(),
+    })
 }
 
 /// [`run_grid`] with an explicit number of worker threads.
@@ -1019,21 +1161,7 @@ pub fn run_grid_with_threads(
     input: &GridInput<'_>,
     threads: usize,
 ) -> Result<BehaviourGrids, GridError> {
-    let out = run_grid_fields(input, &BEHAVIOUR_FIELDS, threads, NonModeled::Nan)?;
-    let mut values = out.fields.into_iter().map(|(_, v)| v);
-    let mut next = || values.next().unwrap_or_default();
-    Ok(BehaviourGrids {
-        hros: next(),
-        bros: next(),
-        raz: next(),
-        wsv: next(),
-        hfi: next(),
-        rso: next(),
-        sros: next(),
-        sfc: next(),
-        fmc: next(),
-        accel: next(),
-    })
+    run_grid_with_options(&input.into(), threads).map_err(GridError::with_legacy_curing_name)
 }
 
 /// A constant negative override asks for every cell to be calculated, which is what no
