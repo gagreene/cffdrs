@@ -9,6 +9,118 @@ from cffdrs.cffbps.common import inputs
 from cffdrs.cffbps.common.input_ranges import InputRangeError
 
 
+# ---- override raster tests ----
+@pytest.mark.parametrize('backend', ['python', 'rust'])
+@pytest.mark.parametrize(('field', 'base_value'), [('d0', 160.), ('dj', 182.), ('fmc', 90.)])
+def test_foliar_override_can_be_the_only_raster(backend, field, base_value):
+    shape = (2, 3)
+    values = np.ma.array(base_value + np.arange(6.).reshape(shape), mask=[[False, False, False], [True, False, False]])
+    values[0, 1] = -1.
+    model = make(backend, fuel_type=6, **{field: values})
+    reference = make(backend, fuel_type=np.full(shape, 6), **{field: values})
+    actual = model.runFBP()
+    assert actual[ALL.index('hros')].shape == shape
+    for name, result, expected in zip(ALL, actual, reference.runFBP(), strict=True):
+        np.testing.assert_allclose(np.broadcast_to(result, shape), np.broadcast_to(expected, shape), err_msg=name)
+    model.set_override(field, None)
+    assert model.runFBP()[ALL.index('hros')].shape == shape
+
+
+@pytest.mark.parametrize('backend', ['python', 'rust'])
+@pytest.mark.parametrize('route', ['set_override', 'setParams', 'calcFMC'])
+def test_raster_override_requires_initializing_a_grid(backend, route):
+    model = make(backend, fuel_type=6)
+    values = np.full((2, 3), 160.)
+    before = model.runFBP()
+    with pytest.raises(ValueError, match='shape'):
+        if route == 'set_override':
+            model.set_override('d0', values)
+        elif route == 'setParams':
+            model.setParams({'d0': values, 'ws': 25.})
+        else:
+            model.calcFMC(d0=values, lat=50.)
+    equal(model.runFBP(), before, scalar=True)
+
+
+@pytest.mark.parametrize('backend', ['python', 'rust'])
+def test_override_raster_takes_precedence_over_single_cell_arrays(backend):
+    shape = (2, 3)
+    days = np.full(shape, 160.)
+    model = make(backend, fuel_type=np.array(6), ws=np.array([[[20.]]]), d0=days, dj=np.array([[[182.]]]))
+    results = dict(zip(ALL, model.runFBP(), strict=True))
+    for name in ('hros', 'fmc', 'nd'):
+        assert results[name].shape == shape, name
+    np.testing.assert_array_equal(results['nd'], np.full(shape, 22.))
+
+
+@pytest.mark.parametrize('backend', ['python', 'rust'])
+def test_single_cell_weather_update_preserves_override_grid_shape(backend):
+    shape = (2, 3)
+    model = make(backend, fuel_type=6, d0=np.full(shape, 160.))
+    model.setParams({'ws': np.full((1, 1, 1), 20.)})
+    assert model.runFBP()[ALL.index('hros')].shape == shape
+
+
+@pytest.mark.parametrize('route', ['initialize', 'set_override', 'setParams', 'calcFMC'])
+def test_rust_broadcasts_compatible_overrides_into_an_existing_grid(route):
+    shape = (2, 3)
+    fuel = np.full(shape, 6)
+    values = np.ma.array([160., 161., 162.], mask=[False, True, False])
+    model = make('rust', fuel_type=fuel, **({'d0': values} if route == 'initialize' else {}))
+    if route == 'set_override':
+        model.set_override('d0', values)
+    elif route == 'setParams':
+        model.setParams({'d0': values})
+    elif route == 'calcFMC':
+        model.calcFMC(d0=values)
+    reference = make('python', fuel_type=fuel, d0=values)
+    for name, result, expected in zip(ALL, model.runFBP(), reference.runFBP(), strict=True):
+        np.testing.assert_allclose(result, np.broadcast_to(expected, shape), err_msg=name)
+
+
+@pytest.mark.parametrize('route', ['set_override', 'setParams', 'attribute'])
+def test_rust_fits_single_cell_override_before_applying_fuel_mask(route):
+    fuel = np.ma.array(np.full((2, 3), 6), mask=[[False, True, False], [False, False, False]])
+    model = make('rust', fuel_type=fuel)
+    values = np.full((1, 1, 1), 144.)
+    if route == 'set_override':
+        model.set_override('d0', values)
+    elif route == 'setParams':
+        model.setParams({'d0': values})
+    else:
+        model.d0 = values
+    expected = make('rust', fuel_type=fuel, d0=144.)
+    equal(model.runFBP(), expected.runFBP())
+
+
+@pytest.mark.parametrize('wind', [20., np.array([20.]), np.array([[[20.]]])])
+def test_old_override_only_python_model_restores_raster_shape(wind):
+    days = np.ma.array([[160, 161, 162], [163, 164, 165]], mask=[[0, 1, 0], [0, 0, 0]])
+    model = make('python', fuel_type=6, ws=wind)
+    # Older initialization stored the override but left the scalar templates in place.
+    model._raw['dj'] = model._dj_supplied = days
+    restored = pickle.loads(pickle.dumps(model))
+    results = dict(zip(ALL, restored.runFBP(), strict=True))
+    assert results['hros'].shape == days.shape
+    np.testing.assert_array_equal(results['dj'], days.astype(float).filled(np.nan))
+    restored.set_override('dj', days)
+
+
+def test_old_python_model_restores_broadcastable_date_rasters():
+    d0 = np.ma.array([[160], [170]])
+    dj = np.ma.array([[145, 146, 147]])
+    model = make('python', fuel_type=6, ws=np.array([20.]))
+    model._raw['d0'] = model._d0_supplied = d0
+    model._raw['dj'] = model._dj_supplied = dj
+    restored = pickle.loads(pickle.dumps(model))
+    results = dict(zip(ALL, restored.runFBP(), strict=True))
+    assert results['hros'].shape == (2, 3)
+    np.testing.assert_array_equal(results['nd'], np.abs(dj - d0))
+    for backend in ('python', 'rust'):
+        fresh = make(backend, fuel_type=6, ws=np.array([20.]), d0=d0, dj=dj)
+        np.testing.assert_allclose(fresh.runFBP()[ALL.index('hros')], results['hros'])
+
+
 # ---- raster fuel tests ----
 @pytest.mark.parametrize('fuel', [*range(1, 21), 0, 99, 30, 31, 32])
 def test_scalar_fuel_raster_matches_explicit_fuel_grid(fuel):
@@ -90,7 +202,7 @@ def test_saved_singleton_fuel_update_recovers_original_grid_shape(monkeypatch, f
     model = make('python', fuel_type=2, ffmc=ffmc)
     # Earlier releases retained every axis on an accepted one-cell replacement.
     with monkeypatch.context() as patch:
-        patch.setattr(inputs, 'normalize_fuel_shape', lambda codes, shape: codes)
+        patch.setattr(inputs, 'normalize_single_cell_shape', lambda codes, shape: codes)
         model.setParams({'fuel_type': np.full((1, 1, 1), fuel)})
     model.runFBP()
     model.calibration_data = np.arange(6).reshape(1, 2, 3)

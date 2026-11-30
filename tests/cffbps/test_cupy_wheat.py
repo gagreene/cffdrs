@@ -221,6 +221,96 @@ def test_cupy_returns_integer_day_overrides(cupy_core, monkeypatch, name, day, g
     np.testing.assert_array_equal(days, [day, day] if grid else day)
 
 
+@pytest.mark.parametrize(('name', 'day'), [('d0', 160), ('dj', 182)])
+@pytest.mark.parametrize('fuel', [6, 30])
+def test_cupy_day_override_can_be_the_only_raster(cupy_core, name, day, fuel):
+    values = day + np.arange(6).reshape(2, 3)
+    settings = _BASE | {'ffmc': 90., 'bui': 80., 'cheney_mf_override': 8., 'out_request': ['hros', name], name: values}
+    models = [cupy_core.FBP(cupy_float_type=np.float64) for _ in range(2)]
+    with np.errstate(all='ignore'):
+        for model, codes in zip(models, (fuel, np.full(values.shape, fuel)), strict=True):
+            model.initialize(fuel_type=codes, **settings)
+        scalar, grid = (model.runFBP() for model in models)
+    np.testing.assert_array_equal(scalar[1], values)
+    assert scalar[0].shape == values.shape
+    np.testing.assert_allclose(scalar[0], grid[0])
+
+
+def test_cupy_raster_date_update_requires_initializing_a_grid(cupy_core):
+    model = cupy_core.FBP()
+    model.initialize(**_BASE, fuel_type=6, ffmc=90., bui=80., out_request=['hros', 'd0'])
+    with np.errstate(all='ignore'):
+        before = model.runFBP()
+        with pytest.raises(ValueError, match='shape'):
+            model.setParams({'d0': np.full((2, 3), 162.), 'ws': 25.})
+        np.testing.assert_allclose(model.runFBP(), before)
+
+
+@pytest.mark.parametrize('missing', [False, True], ids=['complete', 'masked'])
+@pytest.mark.parametrize(('date_dtype', 'offset'), [(np.uint8, 80), (np.int8, 0)])
+def test_cupy_date_raster_handles_narrow_integers_and_missing_days(cupy_core, missing, date_dtype, offset):
+    model = cupy_core.FBP(cupy_float_type=np.float64)
+    d0 = np.array([[100, 60, 100], [100, 60, 100]], dtype=date_dtype) + offset
+    if missing:
+        d0 = np.ma.array(d0, mask=[[0, 0, 1], [0, 0, 1]])
+    common = _BASE | {'ws': np.array([[[20.]]]), 'out_request': ['nd', 'fmc', 'fme']}
+    model.initialize(**common, fuel_type=6, ffmc=90., bui=80., d0=d0, dj=np.array([[[80 + offset]]], dtype=date_dtype))
+    with np.errstate(all='ignore'):
+        nd, fmc, fme = model.runFBP()
+    expected = np.full(d0.shape, 20.)
+    if missing:
+        expected[:, 2] = np.nan
+    np.testing.assert_array_equal(nd, expected)
+    np.testing.assert_allclose(fmc, 85. + .0189 * expected ** 2)
+    np.testing.assert_array_equal(np.isnan(fme), np.isnan(expected))
+
+
+@pytest.mark.parametrize('wind', [20., np.array([20.]), np.array([[[20.]]])])
+@pytest.mark.parametrize('fuel', [6, 30])
+def test_old_cupy_date_only_model_restores_raster_shape(cupy_core, wind, fuel):
+    model = cupy_core.FBP()
+    settings = _BASE | {'ws': wind, 'ffmc': 90., 'bui': 80., 'gfl': .53, 'cheney_mf_override': 8.}
+    model.initialize(**settings, fuel_type=fuel, out_request=['hros', 'd0'])
+    # Older initialization stored the override but left the scalar templates in place.
+    days = np.full((2, 3), 160)
+    model.d0 = days
+    restored = object.__new__(cupy_core.FBP)
+    restored.__setstate__(model.__dict__.copy())
+    with np.errstate(all='ignore'):
+        hros, d0 = restored.runFBP()
+    assert hros.shape == days.shape
+    np.testing.assert_array_equal(d0, days)
+    restored.setParams({'d0': days})
+
+
+def test_old_cupy_model_restores_broadcastable_date_rasters(cupy_core):
+    settings = _BASE | {'ws': np.array([20.]), 'ffmc': 90., 'bui': 80.}
+    model = cupy_core.FBP()
+    model.initialize(**settings, fuel_type=6, out_request=['hros', 'nd'])
+    model.d0 = np.array([[160], [170]])
+    model.dj = np.array([[145, 146, 147]])
+    restored = object.__new__(cupy_core.FBP)
+    restored.__setstate__(model.__dict__.copy())
+    fresh = cupy_core.FBP()
+    fresh.initialize(**settings, fuel_type=6, out_request=['hros', 'nd'], d0=model.d0, dj=model.dj)
+    with np.errstate(all='ignore'):
+        hros, nd = restored.runFBP()
+        np.testing.assert_allclose(fresh.runFBP()[0], hros)
+    assert restored.ref_array.shape == hros.shape == (2, 3)
+    np.testing.assert_array_equal(nd, np.abs(model.dj - model.d0))
+
+
+def test_cupy_float32_date_raster_keeps_float32_foliar_results(cupy_core):
+    model = cupy_core.FBP(cupy_float_type=np.float32)
+    d0 = np.array([141.5, 141.25], dtype=np.float32)
+    dj = np.array([155.9, 170.5], dtype=np.float32)
+    model.initialize(**_BASE, fuel_type=np.full(2, 6), ffmc=90., bui=80., d0=d0, dj=dj, out_request=['nd', 'fmc'])
+    with np.errstate(all='ignore'):
+        nd, fmc = model.runFBP()
+    assert nd.dtype == fmc.dtype == np.dtype(np.float32)
+    np.testing.assert_array_equal(nd, np.abs(dj - d0))
+
+
 def test_cupy_clears_consumption_default_when_wheat_changes_to_o1a(cupy_core):
     model = cupy_core.FBP()
     model.initialize(**_BASE, fuel_type=cupy_core.cp.asarray([30, 2]),

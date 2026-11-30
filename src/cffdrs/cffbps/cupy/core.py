@@ -28,7 +28,7 @@ from datetime import datetime as dt
 from ..common.constants import WHEAT_CODES, WHEAT_CONSUMED_LOADS, WHEAT_MISSING_OUTPUTS
 from ..common.constants import fbpFTCode_AlphaToNum_LUT as _CPU_FUEL_CODES
 from ..common.inputs import OMITTED, WHEAT_CHECKS, WHEAT_STAGE_CHECKS, WheatInputWarning
-from ..common.inputs import normalize_gc_updates, resolve_gc, warn_gcf
+from ..common.inputs import fit_override_shape, normalize_gc_updates, normalize_single_cell_shape, resolve_gc, warn_gcf
 
 try:
     import cupy as cp
@@ -646,6 +646,7 @@ class FBP:
         self._running_fbp = False
         if '_fuel_snapshot' not in state:
             self._fuel_snapshot = self.fuel_type.copy()
+        self._restore_date_grid()
         if '_wheat_mask' in state:
             return
         self._wheat_mask = None
@@ -782,18 +783,25 @@ class FBP:
             required_shapes = {value.shape for value in device_arrays}
             # Legacy host rasters can broadcast with device rasters. NumPy scalars do not set the grid shape.
             arrays = device_arrays + host_arrays
-        if len(required_shapes) > 1:
+        dates = [value for value in (self.d0, self.dj) if isinstance(value, (cp.ndarray, np.ndarray)) and value.size != 1]
+        dates_set_shape = dates and not any(value.size != 1 for value in arrays)
+        shape_inputs = dates if dates_set_shape else arrays
+        if not dates_set_shape and len(required_shapes) > 1:
             raise ValueError(f'Array dimensions mismatch: {required_shapes}')
 
-        if arrays:
+        if shape_inputs:
             self.return_array = True
-            shapes = {value.shape for value in arrays}
+            shapes = {value.shape for value in shape_inputs}
             try:
                 shape = np.broadcast_shapes(*shapes)
             except ValueError as err:
                 raise ValueError(f'Array dimensions mismatch: {shapes}') from err
-            mask = cp.broadcast_to(cp.isnan(_device_input(arrays[0])), shape)
-            self.ref_array = cp.where(mask, cp.nan, 0.).astype(self.cupy_float_type)
+            if dates_set_shape:
+                # The dates set the grid shape. Their missing cells apply during foliar moisture calculation.
+                self.ref_array = cp.zeros(shape, dtype=self.cupy_float_type)
+            else:
+                mask = cp.broadcast_to(cp.isnan(_device_input(arrays[0])), shape)
+                self.ref_array = cp.where(mask, cp.nan, 0.).astype(self.cupy_float_type)
         else:
             self.return_array = False
             val = self.fuel_type
@@ -877,6 +885,38 @@ class FBP:
                     used = (used & (current == default)) | cp.isnan(current)
                 self._warn_count((fuel == code) & used,
                                  f'consumed load defaults to {default:g} kg/m² for fuel {code}')
+
+    def _restore_date_grid(self):
+        """Recover an older one-cell model whose dates supplied the actual grid."""
+        if self.ref_array.size != 1:
+            return
+        grids = {value.shape for value in (self.d0, self.dj)
+                 if isinstance(value, (np.ndarray, cp.ndarray)) and value.size != 1}
+        if not grids:
+            return
+        shape = np.broadcast_shapes(*grids)
+        slots = {*_WHEAT_INPUTS, *valid_outputs, '_raw_wd', '_raw_aspect', '_inverted_wd', '_inverted_aspect',
+                 '_fuel_snapshot', '_wheat_mask', 'accel_param', 'bfW', 'bros_cfb', 'brsi', 'c6_blend_cfb',
+                 'c6_blend_cfc', 'cf', 'cfros', 'hfros', 'isz', 'percentile_bros_cfb', 'percentile_cfb', 'rsc',
+                 'rss', 'sfros'}
+        for name in slots:
+            value = self.__dict__.get(name)
+            if isinstance(value, (np.ndarray, cp.ndarray)):
+                if name in ('d0', 'dj'):
+                    value = _device_input(value)
+                object.__setattr__(self, name, normalize_single_cell_shape(value, shape))
+        for name in ('_bearing_source_wd', '_bearing_source_aspect'):
+            source = self.__dict__.get(name)
+            if source is not None:
+                setattr(self, name, tuple(normalize_single_cell_shape(value, shape) for value in source))
+        sources = self.__dict__.get('_grass_sources')
+        if sources is not None:
+            self._grass_sources = {name: (normalize_single_cell_shape(value, shape),
+                                          normalize_single_cell_shape(omitted, shape)
+                                          if isinstance(omitted, (np.ndarray, cp.ndarray)) else omitted)
+                                   for name, (value, omitted) in sources.items()}
+        self.ref_array = cp.zeros(shape, dtype=self.cupy_float_type)
+        self.return_array = True
 
     def _run_fbp_stages(self, block):
         if block is not None:
@@ -1051,6 +1091,9 @@ class FBP:
         """
         if not isinstance(self.fuel_type, cp.ndarray):
             self.fuel_type = cp.asarray([self.fuel_type], dtype=cp.int8)
+        shape = self.ref_array.shape
+        self.fuel_type = normalize_single_cell_shape(self.fuel_type, shape)
+        self._wheat_mask = normalize_single_cell_shape(self._wheat_mask, shape)
 
         if self.convert_fuel_type_codes:
             self.fuel_type = convert_grid_codes(self.fuel_type)
@@ -1063,14 +1106,23 @@ class FBP:
             raise ValueError('wx_date must be in YYYYMMDD format')
 
         for attr in ['lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui']:
+            val = _device_input(getattr(self, attr), self.cupy_float_type)
+            setattr(self, attr, normalize_single_cell_shape(val, shape))
+
+        for attr in ('d0', 'dj'):
             val = getattr(self, attr)
-            setattr(self, attr, _device_input(val, self.cupy_float_type))
+            if isinstance(val, (cp.ndarray, np.ndarray)):
+                setattr(self, attr, fit_override_shape(attr, _device_input(val), shape))
 
         for attr, default in [('pc', 50), ('pdf', 35), ('gfl', 0.35), ('gc', 80)]:
             val = getattr(self, attr)
             if val is None:
                 val = default
-            setattr(self, attr, _device_input(val, self.cupy_float_type))
+            value = _device_input(val, self.cupy_float_type)
+            setattr(self, attr, normalize_single_cell_shape(value, shape))
+
+        for attr in ('temp', 'rh', 'cheney_mf_override'):
+            setattr(self, attr, normalize_single_cell_shape(getattr(self, attr), shape))
 
         if self.return_array:
             if self.return_array_as not in ['cupy', 'numpy']:
@@ -1346,8 +1398,15 @@ class FBP:
             else:
                 self.d0 = cp.full_like(self.latn, d0, dtype=cp.int16)
 
-        # Number of days between Dj and D0 (ND)
-        self.nd = cp.abs(self.dj - self.d0)
+        # Unsigned differences can be negative. Eight-bit integers can also overflow when squared.
+        dj_value, d0_value = self.dj, self.d0
+        day_dtype = cp.result_type(cp.asarray(dj_value).dtype, cp.asarray(d0_value).dtype)
+        if day_dtype.kind == 'u' or day_dtype == cp.int8:
+            signed_type = cp.int32 if day_dtype.itemsize <= 2 else cp.int64
+            day_dtype = cp.result_type(day_dtype, signed_type)
+            dj_value = cp.asarray(dj_value, dtype=day_dtype)
+            d0_value = cp.asarray(d0_value, dtype=day_dtype)
+        self.nd = cp.abs(dj_value - d0_value)
 
         # Foliar moisture content (FMC) calculation
         nd_lt_30 = self.nd < 30
@@ -1362,6 +1421,7 @@ class FBP:
                 cp.full_like(self.nd, 120, dtype=self.cupy_float_type)
             )
         )
+        self.fmc = cp.where(cp.isnan(self.nd), cp.nan, self.fmc)
 
         # FME calculation
         self.fme = 1000 * cp.power(1.5 - (0.00275 * self.fmc), 4) / (460 + (25.9 * self.fmc))
@@ -2051,8 +2111,8 @@ class FBP:
                    pdf: Optional[Union[float, int, cp.ndarray]] = 35,
                    gfl: Optional[Union[float, int, cp.ndarray]] = None,
                    gc=OMITTED,
-                   d0: Optional[int] = None,
-                   dj: Optional[int] = None,
+                   d0: Optional[Union[int, cp.ndarray, np.ndarray]] = None,
+                   dj: Optional[Union[int, cp.ndarray, np.ndarray]] = None,
                    out_request: Optional[Union[list, tuple]] = None,
                    convert_fuel_type_codes: Optional[bool] = False,
                    percentile_growth: Optional[Union[float, int]] = 50,
@@ -2359,6 +2419,14 @@ class FBP:
         :return: None
         """
         set_dict = normalize_gc_updates(set_dict)
+        date_updates = {}
+        if getattr(self, 'initialized', False):
+            shape = self.ref_array.shape if self.return_array else ()
+            for field in ('d0', 'dj'):
+                if field in set_dict:
+                    provided = set_dict[field]
+                    value = _device_input(provided) if provided is not None else None
+                    date_updates[field] = fit_override_shape(field, value, shape)
         if 'hros' in set_dict:
             set_dict = {'hfros': set_dict['hros'], **{key: value for key, value in set_dict.items() if key != 'hros'}}
         updates = {name: value for name, value in set_dict.items() if name in _WHEAT_INPUTS}
@@ -2372,6 +2440,10 @@ class FBP:
         # the one derived from a fmc given in the same call)
         for key, value in sorted(set_dict.items(), key=lambda item: item[0] == 'fme'):
             if key in updates and self.initialized:
+                continue
+            if key in date_updates:
+                supplied = date_updates[key]
+                setattr(self, key, supplied.copy() if supplied is not None else None)
                 continue
             if key == 'hfros' and self.initialized and self._wheat_mask is not None:
                 self.hfros = value

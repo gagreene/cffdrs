@@ -441,7 +441,9 @@ zero, and `wsv` equals the input wind speed. Aspect may be missing on flat groun
   in Rust, and `calcTFC` in CuPy. CuPy checks use a NumPy stand-in in
   `tests/cffbps/test_cupy_consumption.py` and have also run on an RTX 5090.
 
-- **`fmc` is an override, like `d0` and `dj`.** A foliar moisture content given by the user
+- **`fmc` is an override, like `d0` and `dj`.** If all other inputs are scalar, `initialize` can take
+  the grid shape from a multi-cell override. CuPy can take its grid shape from `d0` or `dj`.
+  A foliar moisture content given by the user
   (`initialize(fmc=...)`, `set_override('fmc', ...)`, `setParams({'fmc': ...})`, assigning `fbp.fmc`,
   `calcFMC(fmc=...)`, `FbpGrid.set_override(FmcOverride, ...)` or the crate's `FbpInput::fmc_override`)
   replaces only the derived `fmc`. It is used by every later `runFBP` until it is replaced, cleared with

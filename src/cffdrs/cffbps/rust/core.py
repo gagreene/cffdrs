@@ -148,6 +148,11 @@ class FBP:
             value = inputs.apply_fuel_mask(value, fuel_mask)
         return self._boundary(value, shape)
 
+    def _override_boundary(self, value, shape):
+        if value is not None and value.size != 1 and value.shape != shape:
+            return np.broadcast_to(to_nan(value), shape)
+        return self._boundary(value, shape)
+
     def _prepare_dj_warnings(self, updates, prepared_overrides):
         """Replay the batch's DJ/date warning points without publishing deduplication state."""
         current = self._overrides['dj']
@@ -252,8 +257,8 @@ class FBP:
 
     def _update_inputs(self, updates, overrides=None, *, warning_updates=None):
         self._require()
-        overrides = {} if overrides is None else overrides
         shape = self._grid.shape
+        overrides = {name: inputs.fit_override_shape(name, value, shape) for name, value in (overrides or {}).items()}
         prepared = inputs.prepare_input_updates(
             updates, self._raw, self._fuel, shape=shape, range_policy=self._range_policy,
             convert_fuel_type_codes=self.convert_fuel_type_codes, fixed_shape=True)
@@ -269,7 +274,7 @@ class FBP:
         native_fuel = self._fuel_boundary(fuel, shape) if fuel is not None else None
         masked_overrides = inputs.prepare_override_updates(
             overrides, self._raw, prepared.fuel_mask, refresh=prepared.refresh_overrides)
-        prepared_overrides = {name: (raw, supplied, self._boundary(supplied, shape))
+        prepared_overrides = {name: (raw, supplied, self._override_boundary(supplied, shape))
                               for name, (raw, supplied) in masked_overrides.items()}
         inputs.warn_input_range_clips(prepared.range_clips)
         warned = (self._prepare_dj_warnings(warning_updates, prepared_overrides)
@@ -403,13 +408,12 @@ class FBP:
                                  for name in ('gfl', 'gc')}
         values = {name: self._input_boundary(name, value, shape, fuel_mask) for name, value in native.items()}
         overrides = {name: getattr(verified, name) for name in ('d0', 'dj', 'fmc')}
+        native_overrides = {name: self._override_boundary(value, shape) for name, value in overrides.items()}
         # Keep the native projection available for scalar mask provenance.
         hidden_wsy = not prepared.return_array and 'wsy' not in request
         grid = _rust.FbpGrid(
-            fuel_type=self._fuel_boundary(verified.fuel_type, shape), **values, wx_date=wx_date,
+            fuel_type=self._fuel_boundary(verified.fuel_type, shape), **values, **native_overrides, wx_date=wx_date,
             percentile_growth=_percentile(percentile_growth),
-            d0=self._boundary(overrides['d0'], shape), dj=self._boundary(overrides['dj'], shape),
-            fmc=self._boundary(overrides['fmc'], shape),
             out_request=[*request, 'wsy'] if hidden_wsy else request, threads=threads)
         inputs.warn_input_range_clips(prepared.range_clips)
         inputs.warn_wheat_inputs(verified.fuel_type, prepared.raw, shape or (1,))
@@ -492,9 +496,9 @@ class FBP:
         self._require()
         if name not in ('d0', 'dj', 'fmc'):
             raise ValueError("set_override name must be 'd0', 'dj' or 'fmc'")
-        raw = coerce_override(name, values)
+        raw = inputs.fit_override_shape(name, coerce_override(name, values), self._grid.shape)
         supplied = inputs.apply_fuel_mask(raw, inputs.fuel_mask_of(self._fuel))
-        self._set_prepared_override(name, raw, supplied, self._boundary(supplied, self._grid.shape))
+        self._set_prepared_override(name, raw, supplied, self._override_boundary(supplied, self._grid.shape))
         self._warn_dj()
 
     def set_param(self, name, value):
