@@ -65,7 +65,7 @@
 //! [`cffbps::grid::GridInput`] stay constructible by struct literal on purpose;
 //! [`cffbps::fbp::FbpInput::new`] is the forward-compatible constructor.
 //!
-//! # Changes in 0.6.1
+//! # Changes in 0.5.1
 //!
 //! The crate adds the Cheney grass and wheat models as fuels 30–32. Grass
 //! curing is `gc` on [`cffbps::fbp::FbpInput`] and
@@ -105,7 +105,7 @@
 //! [`cffbps::grid::BehaviourGrids`]; `run_grid` now returns a `Result` instead of
 //! panicking on bad input.
 //!
-//! Current versions are core 0.6.1 and `cffdrs-py` 0.5.1 (the Python
+//! Current versions are core 0.5.1 and `cffdrs-py` 0.4.1 (the Python
 //! distribution). The historical core 0.2.0 release had an independent binding version.
 //!
 //! # Developing

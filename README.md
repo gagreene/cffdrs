@@ -69,8 +69,8 @@ The repository is a mixed Python/Rust project. Python package sources live under
   `cffdrs-fire` Python wheel.
 
 The Python implementation is the behavioral reference. The Python distribution
-`cffdrs-fire` is **0.5.1** and imports as `cffdrs`. The independent
-`cffdrs-fire` Rust core is **0.6.1**.
+`cffdrs-fire` is **0.4.1** and imports as `cffdrs`. The independent
+`cffdrs-fire` Rust core is **0.5.1**.
 `cffdrs._rust.FbpGrid` is a low-level stateful grid in a private extension module;
 normal Python callers use `FBP`, which prepares inputs and exports reference-compatible
 results. Keeping `rust/` beside `src/` separates the Cargo workspace from Python imports.
@@ -79,7 +79,7 @@ Wheels use `cp311-abi3` (one per platform). The release workflow tests Python
 3.11–3.14. Future CPython ABI compatibility does not certify future NumPy/SciPy
 support or untested dependency combinations. Free-threaded Python is unsupported.
 
-## Changes in Python 0.5.1 and Rust core 0.6.1
+## Changes in Python 0.4.1 and Rust core 0.5.1
 
 - **Cheney grass and wheat.** Fuel codes 30–32 add the natural, cut or grazed,
   and eaten-out grass spread models and their corresponding wheat applications.

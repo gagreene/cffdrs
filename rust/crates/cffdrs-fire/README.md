@@ -16,7 +16,7 @@ namespaces. Earlier FBP imports such as `cffdrs_fire::fbp` remain available.
 
 ```toml
 [dependencies]
-cffdrs-fire = "0.6"
+cffdrs-fire = "0.5.1"
 ```
 
 ## Weather indices and fire behaviour
@@ -62,7 +62,7 @@ available as the qualified `Field::Gc` constant during this transition. Existing
 complete `FbpInput` struct literals need a `gc` entry. Using `FbpInput::new` as
 the base of a struct literal lets optional fields take their defaults.
 
-Version 0.6 adds the Cheney natural (30), cut or grazed (31), and eaten-out
+Version 0.5.1 adds the Cheney natural (30), cut or grazed (31), and eaten-out
 (32) grass spread models. The same models apply to unharvested, harvested,
 and harvested-and-baled wheat, respectively, as evaluated in fully cured
 crops. [Cruz et al. (2020)](https://doi.org/10.1071/WF19139)
