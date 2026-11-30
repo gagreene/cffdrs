@@ -238,9 +238,9 @@ or `setParams` for checked edits. Direct NumPy slice writes bypass those checks.
 ### Cheney grass and wheat fuel types
 
 Fuel codes 30–32 select the natural, cut or grazed, and eaten-out grass
-rate-of-spread models of Cheney et al. (1998) in the Python and Rust CPU
-backends. The same models apply to the corresponding fully cured wheat
-conditions in the table, as evaluated by Cruz, Hurley, Bessell and Sullivan
+rate-of-spread models of Cheney et al. (1998) in the Python, Rust, and
+experimental CuPy backends. The models apply to the corresponding fully cured
+wheat conditions in the table, as evaluated by Cruz, Hurley, Bessell and Sullivan
 in 2020. [Cheney et al. (1998)](https://doi.org/10.1071/WF9980001) ·
 [Fire behaviour in wheat crops – effect of fuel structure on rate of fire spread](https://doi.org/10.1071/WF19139)
 
@@ -293,7 +293,10 @@ low-wind and backing ellipse branches, and
 [Alexander (1982) heat yield](https://doi.org/10.1139/b82-048). On slopes, the
 specified O-1 reference curve supplies an equivalent wind for the Cheney head
 and backing rates. This terrain method and the FBP open-fuel acceleration
-parameter have no wheat-specific calibration. CuPy rejects wheat fuel types.
+parameter have no wheat-specific calibration. CuPy supports the same wheat
+weather inputs on mixed rasters. Pass `return_array_as='cupy'` to CuPy's
+`initialize` to keep raster outputs on the GPU. When changing fuel and its
+required weather together, pass both in one `setParams` call.
 
 ### Scalar example
 
@@ -435,11 +438,10 @@ The CuPy backend was last run on one NVIDIA RTX 5090 (CUDA 13.3, Python 3.14, `c
 from cffdrs.cffbps.cupy import FBP   # requires cupy + CUDA
 ```
 
-> **Experimental — not held to reference parity.** This backend is frozen at the
-> pre-refactor monolith, defaults to `float32`, and predates the reference
-> package's masked-array NaN-propagation fixes. It does **not** reproduce the
-> golden snapshots and has no parity test. Use `from cffdrs.cffbps import FBP`
-> (the validated CPU backends) for validated results.
+> **Experimental GPU backend.** Legacy fuels retain the older CuPy
+> implementation and its missing-data conventions. CuPy defaults to `float32`.
+> The Cheney grass and wheat models are checked against the same ConPyro
+> fixtures as the CPU backends.
 
 ## Fire Weather Index System (`cffdrs.cffwis`)
 

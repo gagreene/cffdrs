@@ -1,14 +1,10 @@
 # -*- coding: utf-8 -*-
 """Experimental CuPy (GPU) backend for CFFBPS.
 
-This is a near-duplicate of the CFFBPS ``FBP`` model rewritten against CuPy for
-GPU acceleration. It is **experimental and unmaintained-for-parity**: it is
-frozen at the pre-refactor monolith shape, predates the reference package's
-masked-array NaN-propagation fixes, and defaults to ``float32``. It therefore
-does **not** reproduce the reference golden snapshots, and there is no parity
-test guarding it. The reference implementation is :mod:`cffdrs.cffbps` (the
-``FBP`` facade over the pure ``equations`` modules); use this only for
-deliberate GPU experimentation.
+This experimental backend defaults to ``float32``. Legacy FBP fuels use the
+older CuPy implementation and its missing-data conventions. The Cheney grass
+and wheat fuels are checked against the ConPyro fixtures used by the CPU
+backends. The reference implementation is :mod:`cffdrs.cffbps`.
 
 Requires the optional ``gpu`` extra (CuPy + a CUDA-capable environment):
 ``pip install cffdrs-fire[gpu]`` (or install the CUDA-matched wheel yourself, e.g.
@@ -24,12 +20,15 @@ __author__ = ['Gregory A. Greene']
 import os
 from typing import Union, Optional, Literal
 from operator import itemgetter
+from warnings import warn
 import numpy as np
 import rasterio as rio
 from scipy.stats import t
 from datetime import datetime as dt
 
-from ..common.constants import WHEAT_CODES, fbpFTCode_NumToAlpha_LUT as _CPU_FUEL_LABELS
+from ..common.constants import WHEAT_CODES, WHEAT_CONSUMED_LOADS, WHEAT_MISSING_OUTPUTS
+from ..common.constants import fbpFTCode_AlphaToNum_LUT as _CPU_FUEL_CODES
+from ..common.inputs import WHEAT_CHECKS, WHEAT_STAGE_CHECKS, WheatInputWarning
 
 try:
     import cupy as cp
@@ -40,6 +39,13 @@ except ImportError as exc:  # pragma: no cover - depends on optional GPU stack
         "CUDA-matched wheel directly, e.g. cupy-cuda12x). The reference CPU "
         "implementation is available as `from cffdrs.cffbps import FBP`."
     ) from exc
+
+from . import wheat
+
+_WHEAT_INPUTS = frozenset({
+    'fuel_type', 'temp', 'rh', 'cheney_mf_override', 'gfl', 'gcf', 'ffmc', 'bui',
+    'lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'pc', 'pdf',
+})
 
 # Define lookup tables as in the original code
 fbpFTCode_NumToAlpha_LUT = {
@@ -65,6 +71,24 @@ valid_outputs = [
 ]
 
 
+def _device_input(value, dtype=None):
+    if np.ma.isMaskedArray(value):
+        value = value.astype(float).filled(np.nan)
+    return cp.asarray(cp.nan if value is None else value, dtype=dtype)
+
+
+def _fuel_codes(value):
+    if isinstance(value, (str, list, tuple, np.ndarray)):
+        host = np.asanyarray(value)
+        if host.dtype.kind in ('U', 'S'):
+            visible = np.ma.getdata(host).astype(str)
+            value = np.vectorize(lambda name: _CPU_FUEL_CODES.get(name, 0), otypes=[int])(visible)
+            value = np.where(np.ma.getmaskarray(host), 0, value)
+    codes = _device_input(value)
+    valid = ((codes >= 1) & (codes <= 20)) | cp.isin(codes, cp.asarray(WHEAT_CODES))
+    return cp.where(valid & (codes == cp.floor(codes)), codes, 0).astype(cp.int8)
+
+
 def _get_cupy_array(raster_path):
     """
     Load a raster as a CuPy array using the specified backend (Rasterio or GDAL).
@@ -74,18 +98,6 @@ def _get_cupy_array(raster_path):
     """
     with rio.open(raster_path) as src:
         return cp.asarray(src.read(1))
-
-
-def _reject_wheat_fuel(fuel):
-    labels = tuple(_CPU_FUEL_LABELS[code] for code in WHEAT_CODES)
-    if isinstance(fuel, cp.ndarray) and fuel.dtype.kind not in ('U', 'S', 'O'):
-        wheat = bool(cp.isin(fuel, cp.asarray(WHEAT_CODES)).any())
-    else:
-        data = np.asarray(fuel)
-        selected = labels if data.dtype.kind in ('U', 'S') else WHEAT_CODES
-        wheat = np.isin(data, selected).any()
-    if wheat:
-        raise NotImplementedError('Wheat fuel types 30–32 require the Python or Rust CPU backend')
 
 
 def _testFBP(test_functions: list,
@@ -554,10 +566,10 @@ class FBP:
         self.cfiVarList = ['cfros', 'cfc']
 
         # Array of open fuel type codes
-        self.open_fuel_types = cp.array([1, 7, 9, 14, 15, 16, 17, 18])
+        self.open_fuel_types = cp.array([1, 7, 9, 14, 15, 16, 17, 18, *WHEAT_CODES])
 
         # Array of non-crowning fuel type codes
-        self.non_crowning_fuels = cp.array([8, 9, 14, 15, 16, 17, 18])
+        self.non_crowning_fuels = cp.array([8, 9, 14, 15, 16, 17, 18, *WHEAT_CODES])
 
         # CFFBPS Canopy Base Height & Canopy Fuel Load Lookup Table (cbh, cfl, ht)
         self.fbpCBH_CFL_HT_LUT = {
@@ -606,8 +618,18 @@ class FBP:
         return
 
     def __setattr__(self, name, value):
-        if name == 'fuel_type':
-            _reject_wheat_fuel(value)
+        if getattr(self, 'initialized', False) and name in _WHEAT_INPUTS:
+            self._update_wheat_inputs({name: value})
+            return
+        if name in ('wd', 'aspect'):
+            object.__setattr__(self, '_raw_' + name, value)
+        if name == 'hfros' and getattr(self, 'initialized', False):
+            self._sync_fuel_type()
+            if self._wheat_mask is not None:
+                proposed = self._head_input(value)
+                valid = cp.isfinite(proposed) & (proposed >= 0)
+                head = cp.where(self._wheat_load() == 0, 0., cp.where(valid, proposed, cp.nan))
+                value = cp.where(self._wheat_mask, head, proposed)
         object.__setattr__(self, name, value)
 
     def _calc_directional_cfb(self, ros: cp.ndarray) -> cp.ndarray:
@@ -619,6 +641,7 @@ class FBP:
         :param ros: Directional rate of spread (head or backing).
         :return: Crown fraction burned (0-1).
         """
+        self._sync_fuel_type()
         crowning = cp.isin(self.fuel_type, self.ftypes) & ~cp.isin(self.fuel_type, self.non_crowning_fuels)
         delta_ros = ros - self.rso
         cfb = cp.where(delta_ros < -3086, 0.0, 1 - cp.exp(-0.23 * delta_ros))
@@ -711,6 +734,9 @@ class FBP:
             self.ws, self.wd, self.ffmc, self.bui,
             self.pc, self.pdf, self.gfl, self.gcf
         ]
+        if self._wheat_mask is not None:
+            input_list.extend((self.temp, self.rh, self.cheney_mf_override))
+            input_list = [value for value in input_list if not isinstance(value, cp.ndarray) or value.ndim]
 
         if any(isinstance(data, cp.ndarray) for data in input_list):
             self.return_array = True
@@ -739,15 +765,207 @@ class FBP:
                                       cp.array([val], dtype=self.cupy_float_type))
         return
 
+    def _grass_inputs(self, fuel, sources):
+        cells = cp.isin(fuel, cp.asarray(WHEAT_CODES))
+        load, load_omitted = sources['gfl']
+        curing, curing_omitted = sources['gcf']
+        load_omitted = cp.asarray(load_omitted)
+        curing_omitted = cp.asarray(curing_omitted)
+        default_load = self._wheat_load_default(fuel)
+        load = cp.where(cells & (load_omitted | cp.isnan(load)), default_load,
+                        cp.where(load_omitted, .35, load))
+        curing = cp.where(curing_omitted, cp.where(cells, 100., 80.), curing)
+        return load, curing
+
+    def _head_input(self, value):
+        head = _device_input(value, self.cupy_float_type)
+        try:
+            return cp.broadcast_to(head, self.ref_array.shape)
+        except ValueError as err:
+            raise ValueError(f'hfros shape {head.shape} cannot broadcast to grid shape {self.ref_array.shape}') from err
+
     def _init_array(self, fill_value: Union[int, float] = 0, dtype: Optional[cp.dtype] = None) -> cp.ndarray:
         if dtype is None:
             dtype = self.cupy_float_type
         return cp.full(self.ref_array.shape, fill_value, dtype=dtype)
 
+    def _report_wheat_inputs(self, fuel, sources, weather, checks=WHEAT_CHECKS, *, live_grass=None):
+        cells = cp.isin(fuel, cp.asarray(WHEAT_CODES))
+        if 'moisture' in checks:
+            temp, rh, override = (_device_input(value, cp.float64) for value in weather)
+            am60 = ~cp.isfinite(override)
+            resolved = cp.where(am60, 9.58 - .205 * temp + .138 * cp.clip(rh, 0., 100.), override)
+            self._warn_count(cells & am60 & cp.isfinite(rh) & ((rh < 0) | (rh > 100)), 'RH clipped to 0-100%')
+            self._warn_count(cells & cp.isfinite(resolved) & ((resolved < 2) | (resolved > 24)), 'Mf clipped to 2-24%')
+        if 'curing' in checks:
+            source, omitted = sources['gcf']
+            curing = cp.where(cp.asarray(omitted), 100., source) if live_grass is None else live_grass[1]
+            self._warn_count(cells & cp.isfinite(curing) & ((curing < 20) | (curing > 100)),
+                             'curing outside 20-100%')
+        if 'load' in checks:
+            source, omitted = sources['gfl']
+            defaulted = omitted | cp.isnan(source)
+            for code, default in WHEAT_CONSUMED_LOADS.items():
+                used = defaulted
+                if live_grass is not None:
+                    current = live_grass[0]
+                    used = (used & (current == default)) | cp.isnan(current)
+                self._warn_count((fuel == code) & used,
+                                 f'consumed load defaults to {default:g} kg/m² for fuel {code}')
+
+    def _run_fbp_stages(self, block):
+        if block is not None:
+            self.block = cp.asarray(block)
+        self._wheat_warned.clear()
+
+        # Check output requests values
+        if self.out_request is None:
+            # Set default output requests if none provided
+            self.out_request = ['hfros', 'hfi', 'fire_type']
+
+        # ### Model fire behavior with CFFBPS
+        # Invert wind direction and aspect
+        self.invertWindAspect()
+        # Calculate slope factor
+        self.calcSF()
+        # Calculate zero slope & zero wind ISI
+        self.calcISZ()
+        # Calculate foliar moisture content
+        self.calcFMC()
+        # Calculate ISI, RSI, and BE
+        self.calcISI_RSI_BE()
+        # Calculate ROS
+        self.calcROS()
+        # Calculate surface fuel consumption
+        self.calcSFC()
+        # Calculate canopy base height and canopy fuel load
+        self.getCBH_CFL()
+        # Calculate critical surface fire intensity
+        self.calcCSFI()
+        # Calculate critical surface fire rate of spread
+        self.calcRSO()
+        # Calculate temporary C6 CFB/CFC, then deterministic C6 crown and blended head fire ROS
+        self.calcC6BlendCFB()
+        self.calcC6BlendCFC()
+        self.calcC6CFROS()
+        self.calcC6HFROS()
+        # Calculate directional CFB values used to select percentile-growth regimes
+        self.calcPercentileCFB()
+        # Calculate ROS percentile growth
+        self.calcRosPercentileGrowth()
+        # Recalculate final directional CFB from percentile-adjusted ROS
+        self.calcCFB()
+        # Calculate acceleration parameter
+        self.calcAccelParam()
+        # Calculate fire type
+        self.calcFireType()
+        # Calculate crown fuel consumed
+        self.calcCFC()
+        # Calculate total fuel consumption
+        self.calcTFC()
+        # Calculate head fire intensity
+        self.calcHFI()
+        # Calculate fire intensity class
+        self.calcFireIntensityClass()
+
+        # Return requested values
+        return self.getParams(self.out_request)
+
     @staticmethod
     def _sanitize_cfb(cfb: cp.ndarray) -> cp.ndarray:
         """Replace non-finite CFB values with 0 and constrain the result to [0, 1]."""
         return cp.clip(cp.where(cp.isfinite(cfb), cfb, 0.0), 0, 1)
+
+    def _sync_fuel_type(self):
+        """Validate edits to the live CuPy fuel array before using cached fuel state."""
+        if not getattr(self, 'initialized', False) or self._running_fbp:
+            return
+        if not bool(cp.array_equal(self.fuel_type, self._fuel_snapshot)):
+            try:
+                self._update_wheat_inputs({'fuel_type': self.fuel_type}, in_place_fuel=True)
+            except (ValueError, WheatInputWarning):
+                self.fuel_type[...] = self._fuel_snapshot
+                raise
+
+    def _update_wheat_inputs(self, updates, *, in_place_fuel=False):
+        """Validate coupled fuel and weather edits against the existing grid."""
+        if 'fuel_type' not in updates and not bool(cp.array_equal(self.fuel_type, self._fuel_snapshot)):
+            updates = {'fuel_type': self.fuel_type, **updates}
+            in_place_fuel = True
+        values = {}
+        for name, value in updates.items():
+            if name == 'fuel_type':
+                value = _fuel_codes(value)
+                if not in_place_fuel and self.convert_fuel_type_codes:
+                    value = convert_grid_codes(value)
+            elif name not in ('temp', 'rh', 'cheney_mf_override') or value is not None:
+                if value is None and name in ('gfl', 'gcf'):
+                    value = .35 if name == 'gfl' else 80.
+                value = _device_input(value, self.cupy_float_type)
+            if value is not None and value.size == 1:
+                value = value.reshape(())
+            if value is not None and value.ndim and value.shape != self.ref_array.shape:
+                raise ValueError(f'{name} shape {value.shape} != grid shape {self.ref_array.shape}')
+            values[name] = value
+        fuel = values.get('fuel_type', self.fuel_type)
+        previous_fuel = self._fuel_snapshot
+        cells = cp.isin(fuel, cp.asarray(WHEAT_CODES))
+        has_wheat = bool(cells.any())
+        missing = {name for name in ('ffmc', 'bui')
+                   if (updates[name] is None if name in updates else name in self._missing_fbp_weather)}
+        if missing and (self._wheat_mask is not None or has_wheat) and bool(
+            ((fuel >= 1) & (fuel <= 18)).any()
+        ):
+            raise ValueError('ffmc and bui are required with legacy fuels in a mixed raster')
+        self._validate_wheat_weather(cells, values)
+        grass = self._grass_sources.copy()
+        if self._use_raw_bearings or has_wheat:
+            expected_grass = self._grass_inputs(previous_fuel, grass)
+            for name, expected in zip(('gfl', 'gcf'), expected_grass, strict=True):
+                if name not in updates:
+                    current = getattr(self, name)
+                    changed = (current != expected) & ~(cp.isnan(current) & cp.isnan(expected))
+                    source, omitted = grass[name]
+                    grass[name] = cp.where(changed, current, source), cp.where(changed, False, omitted)
+        for name in ('gfl', 'gcf'):
+            if name in updates:
+                grass[name] = values[name], updates[name] is None
+        if has_wheat:
+            self._report_wheat_inputs(fuel, grass, (
+                values.get(name, getattr(self, name)) for name in ('temp', 'rh', 'cheney_mf_override')
+            ))
+        for name, value in values.items():
+            if name == 'fuel_type' and in_place_fuel:
+                self.fuel_type[...] = value
+            else:
+                object.__setattr__(self, name, cp.atleast_1d(value) if name == 'fuel_type' else value)
+            if name in ('wd', 'aspect'):
+                object.__setattr__(self, '_raw_' + name, value)
+        self._grass_sources = grass
+        leaving = self._wheat_mask if not has_wheat else (
+            None if self._wheat_mask is None else self._wheat_mask & ~cells)
+        self._wheat_mask = cells if has_wheat else None
+        self._use_raw_bearings = self._use_raw_bearings or self._wheat_mask is not None
+        self._missing_fbp_weather = missing
+        self._wheat_warned = set(WHEAT_CHECKS)
+        if self._use_raw_bearings:
+            self._write_grass_inputs()
+        if 'fuel_type' in updates:
+            self._fuel_snapshot = self.fuel_type.copy()
+            self.ftypes = cp.array([int(ft) for ft in cp.asnumpy(cp.unique(self.fuel_type)) if ft in self.rosParams])
+            if leaving is not None:
+                for name in ('sfros', 'cfros', 'a', 'b', 'c', 'q', 'bui0', 'be_max', 'accel_param'):
+                    setattr(self, name, cp.where(leaving, 0., getattr(self, name)))
+                self.sfc = cp.where(leaving, cp.nan, self.sfc)
+
+    def _validate_wheat_weather(self, cells, updates=None):
+        if not bool(cells.any()):
+            return
+        updates = updates or {}
+        measured = updates.get('cheney_mf_override', self.cheney_mf_override)
+        needs_am60 = cells if measured is None else cells & ~cp.isfinite(measured)
+        if (updates.get('temp', self.temp) is None or updates.get('rh', self.rh) is None) and bool(needs_am60.any()):
+            raise ValueError('temp and rh are required for wheat without a finite cheney_mf_override')
 
     def _verifyInputs(self) -> None:
         """
@@ -778,7 +996,7 @@ class FBP:
 
         for attr in ['lat', 'long', 'elevation', 'slope', 'aspect', 'ws', 'wd', 'ffmc', 'bui']:
             val = getattr(self, attr)
-            setattr(self, attr, cp.asarray(val, dtype=self.cupy_float_type))
+            setattr(self, attr, _device_input(val, self.cupy_float_type))
 
         for attr, default in [('pc', 50), ('pdf', 35), ('gfl', 0.35), ('gcf', 80)]:
             val = getattr(self, attr)
@@ -792,12 +1010,48 @@ class FBP:
 
         return
 
+    def _warn_count(self, cells, description):
+        count = int(cp.count_nonzero(cp.broadcast_to(cells, self.ref_array.shape)))
+        if count:
+            warn(f'Wheat {description} on {count} cell(s)', WheatInputWarning, stacklevel=4)
+
+    def _warn_wheat_stage(self, name):
+        self._sync_fuel_type()
+        if getattr(self, '_wheat_mask', None) is None:
+            return
+        pending = WHEAT_STAGE_CHECKS[name] - self._wheat_warned
+        if pending:
+            self._report_wheat_inputs(self.fuel_type, self._grass_sources,
+                                      (self.temp, self.rh, self.cheney_mf_override), pending,
+                                      live_grass=(self.gfl, self.gcf))
+            self._wheat_warned.update(pending)
+
+    def _wheat_load(self):
+        default = self._wheat_load_default(self.fuel_type)
+        return cp.clip(cp.where(cp.isnan(self.gfl), default, self.gfl), 0., 100.)
+
+    def _wheat_load_default(self, fuel):
+        default = cp.zeros_like(fuel, dtype=self.cupy_float_type)
+        for code, value in WHEAT_CONSUMED_LOADS.items():
+            default = cp.where(fuel == code, value, default)
+        return default
+
+    def _wheat_moisture(self):
+        self._validate_wheat_weather(self._wheat_mask)
+        return wheat.resolve_moisture(self.temp, self.rh, self.cheney_mf_override)
+
+    def _write_grass_inputs(self):
+        values = self._grass_inputs(self.fuel_type, self._grass_sources)
+        for name, value in zip(('gfl', 'gcf'), values, strict=True):
+            object.__setattr__(self, name, cp.broadcast_to(value, self.ref_array.shape).copy())
+
     def calcAccelParam(self) -> None:
         """
         Function to calculate acceleration parameter for a fire starting from a point ignition source.
 
         :return: None
         """
+        self._sync_fuel_type()
         # Mask for open fuel types that use a fixed acceleration parameter (0.115)
         fixed_mask = cp.isin(self.fuel_type, self.open_fuel_types)
 
@@ -849,6 +1103,7 @@ class FBP:
 
         :return: None
         """
+        self._sync_fuel_type()
         self.cfros = cp.where(
             self.fuel_type == 6,
             cp.where(
@@ -858,6 +1113,8 @@ class FBP:
             ),
             self.cfros
         )
+        if self._wheat_mask is not None:
+            self.cfros = cp.where(self._wheat_mask, 0., self.cfros)
         return
 
     def calcC6HFROS(self) -> None:
@@ -940,12 +1197,14 @@ class FBP:
             - 1: surface
             - 2: intermittent crown
             - 3: active crown
-        Applies only to fuels with numeric codes < 19.
+        Wheat cells with positive spread are classified as surface fires.
 
         :return: None
         """
+        self._sync_fuel_type()
+        legacy = (self.fuel_type >= 1) & (self.fuel_type < 19)
         self.fire_type = cp.where(
-            self.fuel_type < 19,
+            legacy,
             cp.where(
                 self.cfb <= 0.1,
                 # Surface fire
@@ -965,6 +1224,8 @@ class FBP:
             ),
             cp.zeros_like(self.fuel_type),
         ).astype(cp.int8)
+        if self._wheat_mask is not None:
+            self.fire_type = cp.where(self._wheat_mask, (self.hfros > 0).astype(cp.int8), self.fire_type)
 
         return
 
@@ -1042,7 +1303,12 @@ class FBP:
         """
         Function to calculate head fire intensity.
         """
+        self._warn_wheat_stage('calcHFI')
         self.hfi = 300 * self.hfros * self.tfc
+        if getattr(self, '_wheat_mask', None) is not None:
+            intensity = self.hfros * self.tfc * wheat.heat_yield(self._wheat_moisture()) / 60.
+            intensity = cp.where(self.hfros == 0, 0., intensity).astype(self.cupy_float_type)
+            self.hfi = cp.where(self._wheat_mask, intensity, self.hfi)
 
         return
 
@@ -1053,6 +1319,7 @@ class FBP:
 
         :return: None
         """
+        self._warn_wheat_stage('calcISI_RSI_BE')
         ft = self.fuel_type
 
         # Initialize vectors
@@ -1204,6 +1471,18 @@ class FBP:
                                    )
                           )
         self.be = cp.clip(raw_be, 0, be_max)
+        if self._wheat_mask is not None:
+            cells = self._wheat_mask
+            wind, bearing = wheat.effective_wind(
+                ft, self.ws, self._raw_wd, self.slope, self._raw_aspect,
+                self._wheat_moisture(), self.gcf,
+            )
+            self.wsv = cp.where(cells, wind.astype(self.cupy_float_type), self.wsv)
+            self.raz = cp.where(cells, bearing.astype(self.cupy_float_type), self.raz)
+            for name in WHEAT_MISSING_OUTPUTS:
+                if name not in ('ffc', 'wfc'):
+                    attr = 'bfW' if name == 'bfw' else name
+                    setattr(self, attr, cp.where(cells, cp.nan, getattr(self, attr)))
 
         del raw_be, ft, c2, d1, d2, a, b, c, q, bui0, be_max, cf, m12_mask, o1_mask
 
@@ -1235,6 +1514,7 @@ class FBP:
 
         :return: None
         """
+        self._warn_wheat_stage('calcROS')
         ft = self.fuel_type
 
         # Initialize hfros and bros
@@ -1257,6 +1537,15 @@ class FBP:
             cp.where(self.bui < 70, 0.0, self.bros * 0.2),
             self.bros
         )
+        if self._wheat_mask is not None:
+            cells = self._wheat_mask
+            head, back = wheat.spread_rates(ft, self.wsv, self._wheat_moisture(), self.gcf)
+            barrier = self._wheat_load() == 0
+            head = cp.where(barrier, 0., head).astype(self.cupy_float_type)
+            back = cp.where(barrier, 0., back).astype(self.cupy_float_type)
+            self.hfros = cp.where(cells, head, self.hfros)
+            self.sfros = cp.where(cells, head, self.sfros)
+            self.bros = cp.where(cells, back, self.bros)
         del is_c6, is_d2, ft
 
         return
@@ -1387,12 +1676,17 @@ class FBP:
         Function to calculate the slope factor using CuPy
         :return: None
         """
+        self._sync_fuel_type()
         # Calculate the slope factor with CuPy
         self.sf = cp.where(
             self.slope < 70,
             cp.exp(3.533 * cp.power((self.slope / 100), 1.2)),
             cp.full_like(self.slope, 10, dtype=cp.int8)
         )
+        if self._wheat_mask is not None:
+            slope_factor = cp.where(cp.isfinite(self.slope),
+                                    cp.where(self._raw_aspect == -1, 1., self.sf), cp.nan)
+            self.sf = cp.where(self._wheat_mask, slope_factor, self.sf)
         return
 
     def calcSFC(self) -> None:
@@ -1402,6 +1696,7 @@ class FBP:
 
         :return: None
         """
+        self._warn_wheat_stage('calcSFC')
         ft = self.fuel_type
 
         # Initialize arrays
@@ -1464,6 +1759,10 @@ class FBP:
         self.ffc = cp.where(~cp.isnan(ffc), ffc, self.ffc)
         self.wfc = cp.where(~cp.isnan(wfc), wfc, self.wfc)
         self.sfc = cp.where(~cp.isnan(sfc), sfc, self.sfc)
+        if self._wheat_mask is not None:
+            self.ffc = cp.where(self._wheat_mask, cp.nan, self.ffc)
+            self.wfc = cp.where(self._wheat_mask, cp.nan, self.wfc)
+            self.sfc = cp.where(self._wheat_mask, self._wheat_load(), self.sfc)
 
         return
 
@@ -1476,12 +1775,19 @@ class FBP:
 
         :return: None
         """
+        self._warn_wheat_stage('calcTFC')
         no_spread = self.hfros == 0
         missing_spread = cp.isnan(self.hfros)
         self.ffc = cp.where(no_spread, 0.0, cp.where(missing_spread, cp.nan, self.ffc))
         self.wfc = cp.where(no_spread, 0.0, cp.where(missing_spread, cp.nan, self.wfc))
         self.sfc = cp.where(no_spread, 0.0, cp.where(missing_spread, cp.nan, self.sfc))
         self.cfc = cp.where(no_spread, 0.0, cp.where(missing_spread, cp.nan, self.cfc))
+        if getattr(self, '_wheat_mask', None) is not None:
+            surface = cp.where(no_spread, 0., cp.where(missing_spread, cp.nan, self._wheat_load()))
+            self.sfc = cp.where(self._wheat_mask, surface, self.sfc)
+            self.ffc = cp.where(self._wheat_mask, cp.nan, self.ffc)
+            self.wfc = cp.where(self._wheat_mask, cp.nan, self.wfc)
+            self.cfc = cp.where(self._wheat_mask, 0., self.cfc)
         self.tfc = self.sfc + self.cfc
 
         return
@@ -1498,6 +1804,7 @@ class FBP:
         :param cfl_override: A specific cfl value to use instead of the default (only for C6 fuel types)
         :return: None
         """
+        self._sync_fuel_type()
         # Verify optional inputs
         if cbh_override is not None:
             if not isinstance(cbh_override, (float, cp.ndarray, np.ndarray)):
@@ -1524,17 +1831,21 @@ class FBP:
 
         # Set a mask for C6 fuel types
         c6_mask = ft == 6
+        lookup_code = cp.where((ft >= 1) & (ft <= 20), ft, 0)
 
         # ## PROCESS CBH
         # Assign canopy base height (CBH) for all fuel types 1–20
-        self.cbh = cp.where((ft >= 1) & (ft <= 20), cbh_vals[ft], self.cbh)
+        self.cbh = cp.where((ft >= 1) & (ft <= 20), cbh_vals[lookup_code], self.cbh)
         # Override CBH for C6 if specified
         if cbh_override is not None:
             self.cbh = cp.where(c6_mask, cbh_override, self.cbh)
 
         # ## PROCESS CFL
         # Assign canopy fuel load (CFL) for all fuel types 1–20
-        self.cfl = cp.where((ft >= 1) & (ft <= 20), cfl_vals[ft], self.cfl)
+        self.cfl = cp.where((ft >= 1) & (ft <= 20), cfl_vals[lookup_code], self.cfl)
+        if self._wheat_mask is not None:
+            self.cbh = cp.where(self._wheat_mask, 0., self.cbh)
+            self.cfl = cp.where(self._wheat_mask, 0., self.cfl)
         # Override CFL for C6 if specified
         if cfl_override is not None:
             self.cfl = cp.where(c6_mask, cfl_override, self.cfl)
@@ -1631,28 +1942,19 @@ class FBP:
             'fi_class': self.fi_class,  # Fire intensity class (1-6)
         }
 
-        # Retrieve requested parameters
+        fbp_params.update(hros=self.hfros, sros=self.sfros, cros=self.cfros)
+        values = [fbp_params.get(name) for name in out_request]
         if self.return_array:
+            if self._wheat_mask is not None:
+                values = [cp.broadcast_to(cp.asarray(value), self.ref_array.shape) if value is not None else None
+                          for value in values]
             if self.return_array_as == 'cupy':
-                return [
-                    cp.array(fbp_params.get(var)) if fbp_params.get(var) is not None
-                    else 'Invalid output variable'
-                    for var in out_request
-                ]
-            else:  # if self.return_array_as == 'numpy':
-                return [
-                    np.array(cp.asnumpy(fbp_params.get(var))) if fbp_params.get(var) is not None
-                    else 'Invalid output variable'
-                    for var in out_request
-                ]
+                return [cp.array(value) if value is not None else 'Invalid output variable' for value in values]
+            return [np.array(cp.asnumpy(value)) if value is not None else 'Invalid output variable' for value in values]
 
-        else:
-            return [
-                cp.asnumpy(fbp_params.get(var)).item() if fbp_params.get(var).ndim == 0
-                else cp.asnumpy(fbp_params.get(var))[0].item() if fbp_params.get(var) is not None
-                else 'Invalid output variable'
-                for var in out_request
-            ]
+        host_values = [cp.asnumpy(value) if value is not None else None for value in values]
+        return [(value if value.ndim == 0 else value[0]).item() if value is not None else 'Invalid output variable'
+                for value in host_values]
 
     def initialize(self,
                    fuel_type: Union[int, str, cp.ndarray] = None,
@@ -1668,8 +1970,8 @@ class FBP:
                    bui: Union[float, int, cp.ndarray] = None,
                    pc: Optional[Union[float, int, cp.ndarray]] = 50,
                    pdf: Optional[Union[float, int, cp.ndarray]] = 35,
-                   gfl: Optional[Union[float, int, cp.ndarray]] = 0.35,
-                   gcf: Optional[Union[float, int, cp.ndarray]] = 80,
+                   gfl: Optional[Union[float, int, cp.ndarray]] = None,
+                   gcf: Optional[Union[float, int, cp.ndarray]] = None,
                    d0: Optional[int] = None,
                    dj: Optional[int] = None,
                    out_request: Optional[Union[list, tuple]] = None,
@@ -1799,6 +2101,27 @@ class FBP:
             (0.001, 99.999) are capped to those bounds.
         :param return_array_as: If the results are arrays, the type of array to return as. Options: 'numpy', 'cupy'.
         """
+        self.initialized = False
+        codes = _fuel_codes(fuel_type)
+        cells = cp.isin(codes, cp.asarray(WHEAT_CODES))
+        self._wheat_mask = cells if bool(cells.any()) else None
+        self._use_raw_bearings = self._wheat_mask is not None
+        self._missing_fbp_weather = {name for name, value in (('ffmc', ffmc), ('bui', bui)) if value is None}
+        self.temp, self.rh, self.cheney_mf_override = (
+            None if value is None else _device_input(value, self.cupy_float_type)
+            for value in (temp, rh, cheney_mf_override)
+        )
+        if self._wheat_mask is not None:
+            self._validate_wheat_weather(cells)
+            weather_codes = convert_grid_codes(codes) if convert_fuel_type_codes else codes
+            if self._missing_fbp_weather and bool(((weather_codes >= 1) & (weather_codes <= 18)).any()):
+                raise ValueError('ffmc and bui are required with legacy fuels in a mixed raster')
+        if self._wheat_mask is not None or np.ma.isMaskedArray(fuel_type):
+            fuel_type = codes if codes.ndim else int(codes.item())
+            lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf = (
+                _device_input(value, self.cupy_float_type) if isinstance(value, np.ndarray) else value
+                for value in (lat, long, elevation, slope, aspect, ws, wd, ffmc, bui, pc, pdf, gfl, gcf)
+            )
         self.fuel_type = fuel_type
         self.wx_date = wx_date
         self.lat = lat
@@ -1823,6 +2146,13 @@ class FBP:
 
         self._checkArray()
         self._verifyInputs()
+        self._fuel_snapshot = self.fuel_type.copy()
+        self._running_fbp = False
+        self._grass_sources = {'gfl': (self.gfl, gfl is None), 'gcf': (self.gcf, gcf is None)}
+        self._wheat_warned = set()
+        if self._wheat_mask is not None:
+            self._report_wheat_inputs(self.fuel_type, self._grass_sources, (self.temp, self.rh, self.cheney_mf_override))
+            self._write_grass_inputs()
 
         # Initialize all model parameter arrays
         self.isi = self._init_array()
@@ -1902,11 +2232,14 @@ class FBP:
         Function to invert/flip wind direction and aspect by 180 degrees using CuPy
         :return: None
         """
+        self._sync_fuel_type()
         # Invert wind direction by 180 degrees (i.e., direction wind is heading to)
-        self.wd = cp.where(self.wd > 180, self.wd - 180, self.wd + 180)
+        wd = self._raw_wd if self._use_raw_bearings else self.wd
+        object.__setattr__(self, 'wd', cp.where(wd > 180, wd - 180, wd + 180))
 
         # Invert aspect by 180 degrees (i.e., up slope direction)
-        self.aspect = cp.where(self.aspect > 180, self.aspect - 180, self.aspect + 180)
+        aspect = self._raw_aspect if self._use_raw_bearings else self.aspect
+        object.__setattr__(self, 'aspect', cp.where(aspect > 180, aspect - 180, aspect + 180))
 
         return
 
@@ -1921,61 +2254,13 @@ class FBP:
         if not self.initialized:
             raise ValueError('FBP class must be initialized before running calculations. Call "initialize" first.')
 
-        if block is not None:
-            self.block = cp.asarray(block)
+        self._sync_fuel_type()
+        self._running_fbp = True
+        try:
+            return self._run_fbp_stages(block)
+        finally:
+            self._running_fbp = False
 
-        # Check output requests values
-        if self.out_request is None:
-            # Set default output requests if none provided
-            self.out_request = ['hfros', 'hfi', 'fire_type']
-
-        # ### Model fire behavior with CFFBPS
-        # Invert wind direction and aspect
-        self.invertWindAspect()
-        # Calculate slope factor
-        self.calcSF()
-        # Calculate zero slope & zero wind ISI
-        self.calcISZ()
-        # Calculate foliar moisture content
-        self.calcFMC()
-        # Calculate ISI, RSI, and BE
-        self.calcISI_RSI_BE()
-        # Calculate ROS
-        self.calcROS()
-        # Calculate surface fuel consumption
-        self.calcSFC()
-        # Calculate canopy base height and canopy fuel load
-        self.getCBH_CFL()
-        # Calculate critical surface fire intensity
-        self.calcCSFI()
-        # Calculate critical surface fire rate of spread
-        self.calcRSO()
-        # Calculate temporary C6 CFB/CFC, then deterministic C6 crown and blended head fire ROS
-        self.calcC6BlendCFB()
-        self.calcC6BlendCFC()
-        self.calcC6CFROS()
-        self.calcC6HFROS()
-        # Calculate directional CFB values used to select percentile-growth regimes
-        self.calcPercentileCFB()
-        # Calculate ROS percentile growth
-        self.calcRosPercentileGrowth()
-        # Recalculate final directional CFB from percentile-adjusted ROS
-        self.calcCFB()
-        # Calculate acceleration parameter
-        self.calcAccelParam()
-        # Calculate fire type
-        self.calcFireType()
-        # Calculate crown fuel consumed
-        self.calcCFC()
-        # Calculate total fuel consumption
-        self.calcTFC()
-        # Calculate head fire intensity
-        self.calcHFI()
-        # Calculate fire intensity class
-        self.calcFireIntensityClass()
-
-        # Return requested values
-        return self.getParams(self.out_request)
 
     def setParams(self, set_dict: dict) -> None:
         """
@@ -1984,11 +2269,23 @@ class FBP:
         :param set_dict: Dictionary of FBP parameter names and the values to assign to the FBP class object
         :return: None
         """
-        if 'fuel_type' in set_dict:
-            _reject_wheat_fuel(set_dict['fuel_type'])
+        if 'hros' in set_dict:
+            set_dict = {'hfros': set_dict['hros'], **{key: value for key, value in set_dict.items() if key != 'hros'}}
+        updates = {name: value for name, value in set_dict.items() if name in _WHEAT_INPUTS}
+        if 'hfros' in set_dict and not updates:
+            self._sync_fuel_type()
+        if updates and self.initialized:
+            if 'hfros' in set_dict:
+                self._head_input(set_dict['hfros'])
+            self._update_wheat_inputs(updates)
         # Iterate through the set dictionary and assign values (an explicit fme goes last so that it wins over
         # the one derived from a fmc given in the same call)
         for key, value in sorted(set_dict.items(), key=lambda item: item[0] == 'fme'):
+            if key in updates and self.initialized:
+                continue
+            if key == 'hfros' and self.initialized and self._wheat_mask is not None:
+                self.hfros = value
+                continue
             if hasattr(self, key):  # Check if the class has the attribute
                 if isinstance(value, cp.ndarray):  # Check if value is already a CuPy array
                     # Mask NaN values using CuPy

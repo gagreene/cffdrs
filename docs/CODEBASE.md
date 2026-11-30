@@ -22,7 +22,9 @@ backends raises `ImportError` and preserves the previous selection.
   An initialized instance keeps its backend.
   `python/core.py` holds the `FBP` class; `common/` holds shared constants and
   input validation; `rust/core.py` wraps the owned native `FbpGrid`;
-  `cupy/core.py` holds the experimental GPU backend.
+  `cupy/core.py` holds the experimental GPU backend. `cupy/wheat.py` implements
+  the Cheney grass and wheat spread, terrain wind, and heat-yield equations
+  for fuel codes 30–32.
   The Python class orchestrates pure,
   single-purpose equation functions in a fixed sequence. The `FBP` class holds no fire-behavior
   math itself; equation submodules never call across files — all wiring between
