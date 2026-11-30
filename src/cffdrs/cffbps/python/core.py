@@ -1008,7 +1008,7 @@ class FBP:
 
     @gcf.setter
     def gcf(self, value):
-        inputs.warn_gcf()
+        inputs.warn_gcf(stacklevel=4)
         self.gc = value
 
     def getCBH_CFL(self, ftype: int | None = None, cbh: float | None = None,

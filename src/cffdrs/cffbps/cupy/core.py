@@ -641,6 +641,25 @@ class FBP:
         if 'gcf' in sources:
             self._grass_sources = sources.copy()
             self._grass_sources['gc'] = self._grass_sources.pop('gcf')
+        if not state.get('initialized', False):
+            return
+        self._running_fbp = False
+        if '_fuel_snapshot' in state:
+            return
+        self._fuel_snapshot = self.fuel_type.copy()
+        self._wheat_mask = None
+        self._has_used_wheat = False
+        self._wheat_warned = set()
+        self._missing_fbp_weather = set()
+        self._grass_sources = {'gfl': (self.gfl, False), 'gc': (self.gc, False)}
+        self.__dict__.update(temp=None, rh=None, cheney_mf_override=None)
+        # Older snapshots stored only the current bearings. Use them as the inputs for the next run.
+        for name in ('wd', 'aspect'):
+            self._set_bearing(name, getattr(self, name))
+        for name in ('open_fuel_types', 'non_crowning_fuels'):
+            codes = getattr(self, name)
+            wheat_codes = cp.asarray(WHEAT_CODES, dtype=codes.dtype)
+            setattr(self, name, cp.concatenate((codes, wheat_codes[~cp.isin(wheat_codes, codes)])))
 
     def _calc_directional_cfb(self, ros: cp.ndarray) -> cp.ndarray:
         """
@@ -1848,7 +1867,7 @@ class FBP:
 
     @gcf.setter
     def gcf(self, value):
-        warn_gcf()
+        warn_gcf(stacklevel=4)
         self.gc = value
 
     def getCBH_CFL(self,

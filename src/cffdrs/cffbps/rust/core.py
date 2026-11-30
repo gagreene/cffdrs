@@ -82,7 +82,7 @@ class FBP:
     def __getattr__(self, name):
         if name == 'gcf':
             inputs.warn_gcf()
-            name = 'gc'
+            return self.gc
         if name in _INPUTS and self._grid is not None:
             return self._grid.get(name)
         if name == 'fuel_type' and self._grid is not None:
@@ -413,6 +413,7 @@ class FBP:
             out_request=[*request, 'wsy'] if hidden_wsy else request, threads=threads)
         inputs.warn_input_range_clips(prepared.range_clips)
         inputs.warn_wheat_inputs(verified.fuel_type, prepared.raw, shape or (1,))
+        self.__dict__.pop('gc', None)
         self._range_policy = prepared.range_policy
         object.__setattr__(self, '_grid', grid)
         object.__setattr__(self, 'wx_date', wx_date)

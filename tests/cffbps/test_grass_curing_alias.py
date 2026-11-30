@@ -44,8 +44,9 @@ def test_grass_curing_initialization_and_update_aliases(backend, cupy_core):
         np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gc), 60.)
         with pytest.warns(DeprecationWarning, match=_WARNING):
             np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gcf), 60.)
-        with pytest.warns(DeprecationWarning, match=_WARNING):
+        with pytest.warns(DeprecationWarning, match=_WARNING) as warnings:
             alias.gcf = 70.
+        assert warnings[0].filename == __file__
         np.testing.assert_allclose(cupy_core.cp.asnumpy(alias.gc), 70.)
         with pytest.warns(DeprecationWarning, match=_WARNING):
             alias.setParams({'gcf': 75.})
@@ -116,3 +117,57 @@ def test_deep_input_helpers_preserve_deprecated_curing_and_validation():
         np.testing.assert_array_equal(inputs.normalize_input('gcf', 0.), [.1])
     with pytest.warns(DeprecationWarning, match=_WARNING), pytest.raises(InputRangeError, match='gc'):
         validate_input_range('gcf', np.ma.array([120.]), shape=(1,))
+
+
+def test_rust_curing_assigned_before_initialize_does_not_shadow_grid_input():
+    model = RustFBP()
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        model.gcf = 55.
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        assert model.gcf == model.gc == 55.
+    with pytest.raises(InputRangeError):
+        model.initialize(fuel_type=14, gc=120., **_SITE)
+    assert model.gc == 55.
+    model.initialize(fuel_type=14, gc=88., **_SITE)
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        np.testing.assert_array_equal(model.gcf, model.gc)
+    assert model.gc.item() == 88.
+    with pytest.warns(DeprecationWarning, match=_WARNING):
+        model.gcf = 70.
+    assert model.gc.item() == 70.
+
+
+@pytest.mark.parametrize('already_run', [False, True], ids=['initialized', 'completed'])
+def test_cupy_restores_pre_wheat_curing_state(cupy_core, already_run):
+    cp = cupy_core.cp
+    fields = ['hfros', 'wsv', 'raz', 'sfc', 'accel']
+    model = cupy_core.FBP()
+    model.initialize(fuel_type=14, gc=55., gfl=.4, out_request=fields, **_SITE)
+    with np.errstate(all='ignore'):
+        if already_run:
+            model.runFBP()
+        state = model.__dict__
+        state['gcf'] = state.pop('gc')
+        for name in (
+            '_bearing_source_aspect', '_bearing_source_wd', '_fuel_snapshot', '_grass_sources',
+            '_has_used_wheat', '_inverted_aspect', '_inverted_wd', '_missing_fbp_weather',
+            '_raw_aspect', '_raw_wd', '_running_fbp', '_wheat_mask', '_wheat_warned',
+            'cheney_mf_override', 'rh', 'temp',
+        ):
+            del state[name]
+        for name in ('open_fuel_types', 'non_crowning_fuels'):
+            codes = state[name]
+            state[name] = codes[~cp.isin(codes, cp.asarray([30, 31, 32]))]
+        bearings = {name: cp.asnumpy(state[name]).item() for name in ('wd', 'aspect')}
+        restored = pickle.loads(pickle.dumps(model))
+        assert restored.gc.item() == 55.
+        reference = cupy_core.FBP()
+        reference.initialize(fuel_type=14, gc=55., gfl=.4, out_request=fields, **(_SITE | bearings))
+        np.testing.assert_allclose(restored.runFBP(), reference.runFBP())
+        restored.setParams({'gc': 70.})
+        reference.setParams({'gc': 70.})
+        np.testing.assert_allclose(restored.runFBP(), reference.runFBP())
+        restored.setParams({'fuel_type': 30, 'cheney_mf_override': 8.})
+        reference.initialize(fuel_type=30, gc=70., gfl=.4, cheney_mf_override=8.,
+                             out_request=fields, **(_SITE | bearings))
+        np.testing.assert_allclose(restored.runFBP(), reference.runFBP())
