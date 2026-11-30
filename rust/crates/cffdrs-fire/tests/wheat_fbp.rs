@@ -96,6 +96,37 @@ fn wheat_grid_rechecks_and_applies_fuel_and_weather_as_a_batch() {
     assert!(grid.get(Field::Bros).unwrap()[0] > 0.0);
 }
 
+#[test]
+fn wheat_grid_clears_stored_spread_only_in_transitioning_cells() {
+    for constant in [false, true] {
+        let input = wheat_grid(&[6, 30, 31]);
+        let mut grid = FbpGrid::new(&input, &[Field::Sros, Field::Cros]).unwrap();
+        for field in [Field::Sros, Field::Cros] {
+            if constant {
+                grid.set_const(field, 10.0).unwrap();
+            } else {
+                grid.set(field, &[10.0, 12.0, 15.0]).unwrap();
+            }
+        }
+        // A bad companion input must not change the fuel or the retained spread.
+        let new_codes = [30, 14, 32];
+        assert!(grid
+            .apply_inputs(Some(&new_codes), &[(Field::Ws, Some((-1.0).into()))])
+            .is_err());
+        assert_eq!(grid.get(Field::FuelType).unwrap(), [6.0, 30.0, 31.0]);
+        assert_eq!(
+            grid.get(Field::Cros).unwrap()[0].to_bits(),
+            10.0_f64.to_bits()
+        );
+
+        grid.set_fuel(&new_codes).unwrap();
+        let retained = if constant { 10.0 } else { 15.0 };
+        for field in [Field::Sros, Field::Cros] {
+            assert_eq!(grid.get(field).unwrap(), [0.0, 0.0, retained]);
+        }
+    }
+}
+
 // ---- scalar tests ----
 #[test]
 fn wheat_codes_defaults_and_standalone_fuel_change() {
@@ -122,6 +153,21 @@ fn wheat_codes_defaults_and_standalone_fuel_change() {
     assert_eq!(state.get(Field::Sfc).to_bits(), 0.35_f64.to_bits());
     input.fuel_type = 30;
     assert_eq!(run(&input).sfc.to_bits(), 0.53_f64.to_bits());
+}
+
+#[test]
+fn wheat_scalar_stage_clears_spread_when_the_fuel_changes_model_family() {
+    for (old, new, field, stage) in [
+        (6, 30, Field::Cros, Stage::CalcC6Cros),
+        (30, 14, Field::Sros, Stage::CalcRos),
+    ] {
+        let mut state = CellState::from_input(&wheat_cell(old));
+        state.set(Field::Sros, 20.0);
+        state.set(Field::Cros, 30.0);
+        state.set(Field::FuelType, f64::from(new));
+        state.apply(stage);
+        assert_eq!(state.get(field).to_bits(), field.template_value().to_bits());
+    }
 }
 
 #[test]

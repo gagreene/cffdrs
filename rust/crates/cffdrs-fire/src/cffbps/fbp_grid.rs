@@ -295,6 +295,36 @@ impl FbpGrid {
         self.fmc_versions[input as usize] += 1;
     }
 
+    /// Clear only retained spread cells whose fuel crosses the wheat boundary.
+    fn clear_wheat_transition_spread(&mut self, codes: &[i32]) {
+        let changed = self.fuel.iter().zip(codes).map(|(&old, &new)| {
+            FuelType::from_code(old).is_wheat() != FuelType::from_code(new).is_wheat()
+        });
+        for field in [Field::Sros, Field::Cros] {
+            let Slot::Stored(rate) = &mut self.slots[field.index()] else {
+                continue;
+            };
+            let template = field.template_value();
+            if let OwnedPerCell::Const(value) = rate {
+                if value.to_bits() == template.to_bits() || !changed.clone().any(|cell| cell) {
+                    continue;
+                }
+                if changed.clone().all(|cell| cell) {
+                    *value = template;
+                    continue;
+                }
+                *rate = OwnedPerCell::Cells(vec![*value; self.n]);
+            }
+            if let OwnedPerCell::Cells(rates) = rate {
+                for (value, changed) in rates.iter_mut().zip(changed.clone()) {
+                    if changed {
+                        *value = template;
+                    }
+                }
+            }
+        }
+    }
+
     /// Runs `stage` over every cell and returns the values of `keep` (in its
     /// order). Checks every read first.
     fn compute(
@@ -674,6 +704,8 @@ impl FbpGrid {
     ///
     /// `None` clears an optional wheat weather, grass load or curing input.
     /// Required inputs must have values. Computed fields use `set`.
+    /// Switching between wheat and other fuels clears retained surface and
+    /// crown spread rates on the changed cells.
     ///
     /// # Errors
     ///
@@ -738,6 +770,7 @@ impl FbpGrid {
             }
         }
         if let Some(codes) = fuel {
+            self.clear_wheat_transition_spread(codes);
             self.fuel = codes.to_vec();
             self.fmc_record = None;
         }

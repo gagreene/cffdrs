@@ -221,6 +221,22 @@ def test_python_staged_wind_uses_newly_unmasked_fuel():
         np.testing.assert_allclose(*np.broadcast_arrays(actual, expected))
 
 
+@pytest.mark.parametrize('shape', [(2,), (1, 2)])
+@pytest.mark.parametrize('wind', [25., np.nan])
+def test_python_staged_scalar_effective_wind_matches_a_grid(shape, wind):
+    fuel = np.array([30, 2]).reshape(shape)
+    outputs = []
+    for effective_wind in (wind, np.full(shape, wind)):
+        model = _build('python', fuel_type=fuel, ffmc=95., bui=100., gfl=.4,
+                       slope=40., cheney_mf_override=8., out_request=['hros', 'sros', 'bros'])
+        for stage in ('invertWindAspect', 'calcSF', 'calcISZ', 'calcFMC', 'calcISI_RSI_BE'):
+            getattr(model, stage)()
+        model.setParams({'wsv': effective_wind})
+        model.calcROS()
+        outputs.append(model.getParams(model.out_request))
+    np.testing.assert_allclose(*outputs, equal_nan=True)
+
+
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
 def test_python_temporary_fuel_mask_preserves_hidden_crop_code():
     model = _build('python', fuel_type=np.array([30, 31]), cheney_mf_override=8.,
@@ -314,6 +330,18 @@ def test_python_staged_fuel_transition_clears_old_spread(old, new, neighbour, fi
     expected = fresh.runFBP()[0]
     assert expected[0] == 0. and expected[1] == before[1]
     np.testing.assert_allclose(model.getParams([field])[0], expected)
+
+
+def test_rust_staged_fuel_update_clears_retained_crown_spread():
+    model = _build('rust', fuel_type=np.array([6, 6]), ffmc=95., bui=100., cheney_mf_override=8., gfl=.5,
+                   out_request=['cros', 'isi', 'fme'])
+    model.setParams({'c6_blend_cfc': 1., 'isi': 30., 'fme': .8})
+    model.calcC6CROS()
+    before = model.getParams(['cros'])[0]
+    assert np.all(before > 0.)
+    model.setParams({'fuel_type': np.array([30, 6]), 'c6_blend_cfc': np.array([0., 1.])})
+    model.calcC6CROS()
+    np.testing.assert_allclose(model.getParams(['cros'])[0], [0., before[1]])
 
 
 @pytest.mark.filterwarnings('ignore:Wheat consumed load')
