@@ -310,3 +310,16 @@ permission, like any release.
 Local checks and the completed PR record remain required whether or not GitHub
 Actions runs. Coding agents must obtain direct permission before dispatching the
 release workflow or pushing release tags.
+
+## GitHub Release records
+
+After publishing to PyPI or crates.io, confirm that the exact package version
+is available in its registry. Verify that its Git tag points to the commit used
+to publish it, then create or update the GitHub Release for that tag.
+
+- For Python, use `vX.Y.Z` and link to the version on PyPI.
+- For Rust, use `cffdrs-fire-vX.Y.Z` and link to the version on crates.io.
+
+Include release notes and confirm that each published package has a matching
+entry on the GitHub Releases page. For a paired Python and Rust release, finish
+both entries before closing out the release.
