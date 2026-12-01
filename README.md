@@ -533,8 +533,10 @@ its own version in `rust/crates/cffdrs-fire/Cargo.toml` because it may be consum
 independently by Rust applications.
 
 Existing golden fixtures are the behavior-preservation oracle. Do not regenerate
-them to accommodate a refactor. Releases are published by the
-`release` workflow (a `v*` tag publishes to PyPI); version tags and publication require owner authorization.
+them to accommodate a refactor. The `release` workflow publishes to PyPI when a
+`v*` tag is pushed. The `release-crate` workflow publishes the Rust crate to
+crates.io. Version tags and publication require owner authorization. After
+publishing, update the [GitHub Release records](https://github.com/gagreene/cffdrs/blob/master/docs/CONTRIBUTION_PROCEDURES.md#github-release-records).
 
 ### Contributing
 
